@@ -1,0 +1,195 @@
+name: Fork packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [fork-packages]
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  LIGHTCRAFT_BUILD_CHANNEL: stable
+  LIGHTCRAFT_UPDATE_REPOSITORY: wreckedangler/lightcraft
+
+jobs:
+  macos:
+    if: github.repository == 'wreckedangler/lightcraft'
+    name: macOS Universal DMG
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check macOS signing configuration
+        id: mac-signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.FORK_APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.FORK_APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.FORK_APPLE_KEYCHAIN_PASSWORD }}
+          APPLE_ID: ${{ secrets.FORK_APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.FORK_APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.FORK_APPLE_TEAM_ID }}
+        run: |
+          required=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
+          present=0
+          for name in "${required[@]}"; do
+            if [[ -n "${!name}" ]]; then present=$((present + 1)); fi
+          done
+          if [[ "$present" -eq "${#required[@]}" ]]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$present" -eq 0 && -z "$KEYCHAIN_PASSWORD" ]]; then
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+          else
+            echo '::error::Set all five required FORK_APPLE signing and notarization secrets, or leave them all empty for a test build.'
+            exit 1
+          fi
+
+      - name: Install Rust for Apple Silicon and Intel
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default 1.95.0
+
+      # Compile before importing any signing identity or supplying Apple credentials.
+      - name: Build both macOS architectures
+        run: |
+          source packaging/env.sh
+          source packaging/fonts.sh
+          prepare_fonts
+          echo "CRAFT_FONTS_DIR=$CRAFT_FONTS_DIR" >> "$GITHUB_ENV"
+          export MACOSX_DEPLOYMENT_TARGET=11.0
+          cargo build --release --locked -p lightcraft -p lightcraft-cli --features lightcraft/heif,lightcraft-cli/heif \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+
+      - name: Import fork Developer ID certificate
+        if: steps.mac-signing.outputs.enabled == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.FORK_APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.FORK_APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.FORK_APPLE_KEYCHAIN_PASSWORD }}
+        run: bash packaging/macos/import-cert.sh
+
+      - name: Package and verify Universal DMG
+        env:
+          APPLE_ID: ${{ secrets.FORK_APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.FORK_APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.FORK_APPLE_TEAM_ID }}
+          SIGNING_ENABLED: ${{ steps.mac-signing.outputs.enabled }}
+        run: |
+          if [[ "$SIGNING_ENABLED" == true ]]; then
+            : "${MACOS_SIGN_IDENTITY:?Developer ID identity is missing}"
+          fi
+          bash packaging/macos/package.sh --arch universal --skip-build
+          source packaging/env.sh
+          app="$CARGO_TARGET_DIR/macos-package/LightCraft.app/Contents/MacOS/LightCraft"
+          lipo "$app" -verify_arch arm64 x86_64
+          "$app" --version
+          cd "$DIST"
+          dmg="lightcraft-$VERSION-macos-universal.dmg"
+          hdiutil verify "$dmg"
+          shasum -a 256 "$dmg" "lightcraft-cli-$VERSION-macos-universal.zip" > SHA256SUMS-macos.txt
+
+      - name: Remove temporary signing keychain
+        if: always() && steps.mac-signing.outputs.enabled == 'true'
+        run: |
+          if [[ -n "${MACOS_KEYCHAIN:-}" ]]; then security delete-keychain "$MACOS_KEYCHAIN"; fi
+
+      - name: Upload macOS packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lightcraft-macos-universal-${{ github.sha }}
+          path: |
+            dist/release/lightcraft-*-macos-universal.dmg
+            dist/release/lightcraft-cli-*-macos-universal.zip
+            dist/release/SHA256SUMS-macos.txt
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    if: github.repository == 'wreckedangler/lightcraft'
+    name: Windows x64 Installer and ZIP
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust and WiX
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --target x86_64-pc-windows-msvc
+          rustup default 1.95.0
+          $wixTools = Join-Path $env:RUNNER_TEMP 'fork-package-wix'
+          dotnet tool install --tool-path $wixTools wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed' }
+          $wixTools >> $env:GITHUB_PATH
+
+      - name: Build Windows x64 executables
+        run: |
+          . ./packaging/windows/fonts.ps1
+          Initialize-CraftFonts $env:GITHUB_WORKSPACE
+          "CRAFT_FONTS_DIR=$env:CRAFT_FONTS_DIR" >> $env:GITHUB_ENV
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+          $env:LIGHTCRAFT_REQUIRE_WINRES = '1'
+          cargo build --release --locked -p lightcraft -p lightcraft-cli --features lightcraft/heif,lightcraft-cli/heif --target x86_64-pc-windows-msvc
+
+      - name: Package and verify MSI and ZIP
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.FORK_WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.FORK_WINDOWS_CERTIFICATE_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.FORK_AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.FORK_AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.FORK_AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.FORK_AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.FORK_AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ secrets.FORK_AZURE_CERT_PROFILE }}
+        run: |
+          $pfx = @('WINDOWS_CERTIFICATE', 'WINDOWS_CERTIFICATE_PASSWORD')
+          $azure = @('AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET',
+                     'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_CERT_PROFILE')
+          $pfxCount = @($pfx | Where-Object { [Environment]::GetEnvironmentVariable($_) }).Count
+          $azureCount = @($azure | Where-Object { [Environment]::GetEnvironmentVariable($_) }).Count
+          if (($pfxCount -gt 0 -and $pfxCount -ne $pfx.Count) -or ($azureCount -gt 0 -and $azureCount -ne $azure.Count)) {
+            throw 'Set all secrets for the selected fork Windows signing method, or leave them all empty for a test build.'
+          }
+          ./packaging/windows/package.ps1 -Arch x64 -SkipBuild
+
+          $msi = @(Get-ChildItem -Path dist/release -Filter 'lightcraft-*-windows-x64.msi')
+          $zip = @(Get-ChildItem -Path dist/release -Filter 'lightcraft-*-windows-x64-portable.zip')
+          if ($msi.Count -ne 1 -or $zip.Count -ne 1) { throw 'Expected one Windows x64 MSI and one portable ZIP' }
+
+          $unpacked = Join-Path $env:RUNNER_TEMP 'fork-portable-check'
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $unpacked
+          $executables = @(Get-ChildItem -LiteralPath $unpacked -Recurse -Filter '*.exe')
+          if ($executables.Count -ne 2 -or 'lightcraft.exe' -notin $executables.Name -or 'lightcraft-cli.exe' -notin $executables.Name -or
+              (Get-ChildItem -LiteralPath $unpacked -Recurse -Filter 'portable.txt')) {
+            throw 'Portable ZIP must contain both executables and exclude the portable-mode marker'
+          }
+          if ($pfxCount -or $azureCount) {
+            foreach ($binary in ($msi + $executables)) {
+              $signature = Get-AuthenticodeSignature -LiteralPath $binary.FullName
+              if ($signature.Status -ne 'Valid') { throw "Invalid Authenticode signature on $($binary.Name): $($signature.Status)" }
+            }
+          }
+          $msi + $zip | ForEach-Object {
+            $sha = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$sha  $($_.Name)"
+          } | Set-Content -Encoding ascii dist/release/SHA256SUMS-windows.txt
+
+      - name: Upload Windows packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lightcraft-windows-x64-${{ github.sha }}
+          path: |
+            dist/release/lightcraft-*-windows-x64.msi
+            dist/release/lightcraft-*-windows-x64-portable.zip
+            dist/release/SHA256SUMS-windows.txt
+          if-no-files-found: error
+          compression-level: 0
