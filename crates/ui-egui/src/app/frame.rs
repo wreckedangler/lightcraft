@@ -479,6 +479,8 @@ impl LightcraftApp {
         // right panels and left panel run to the bottom; the bottom bar sits between them).
         panels::topbar::show(self, ui);
         panels::library_problem::banner(self, ui);
+        panels::quick_actions::show(self, ui);
+        let activity_top = ui.available_rect_before_wrap().top();
         panels::strip::show(self, ui);
         // filled: the gaps the dock leaves between its panes show chrome, not the dark clear colour
         let chrome = theme::Tokens::get(&ctx).chrome;
@@ -497,7 +499,7 @@ impl LightcraftApp {
         panels::library_problem::show(self, &ctx, notice_blocks);
         export_task::poll(self, &ctx);
         slideshow_export::poll(self, &ctx);
-        panels::activity::show(self, &ctx);
+        panels::activity::show(self, &ctx, activity_top);
         export_task::poll_photos(self, &ctx);
         pick::poll(self, &ctx);
         // (each ends its drag when the button is up, which an offscreen frame's pointer never is)

@@ -1287,16 +1287,18 @@ fn ui_commands_8(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
                 folder: true,
                 parent: parent_param(p),
                 include_selected: false,
+                open_after: false,
             });
             Ok(Value::Null)
         }
         "dialog.newAlbum" => {
-            // {name?, parent?, includeSelected? (true)}
+            // {name?, parent?, includeSelected? (true), openAfter? (false)}
             app.ui.dialog = Some(Dialog::NewAlbum {
                 name: p.get("name").and_then(Value::as_str).unwrap_or("").into(),
                 folder: false,
                 parent: parent_param(p),
                 include_selected: p.get("includeSelected").and_then(Value::as_bool).unwrap_or(true),
+                open_after: p.get("openAfter").and_then(Value::as_bool).unwrap_or(false),
             });
             Ok(Value::Null)
         }

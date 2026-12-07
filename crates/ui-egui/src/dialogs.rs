@@ -592,6 +592,7 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
         Dialog::FaceModel { info, .. } if !informational && info["download"].is_string() => "Download",
         Dialog::FaceModel { .. } if !informational => "Install",
         Dialog::ConfirmDelete { .. } | Dialog::DeleteKeyword { .. } | Dialog::DeleteEffects { .. } => "Delete",
+        Dialog::NewAlbum { folder: false, open_after: true, .. } => "Create Album",
         Dialog::SaveEffect { .. }
         | Dialog::NewAlbum { .. }
         | Dialog::NewSmartAlbum { .. }
@@ -762,6 +763,11 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
         // a folder made on disk says so (the new folder holds no photos yet)
         Ok(r) if matches!(&dlg, Dialog::TextPrompt { command, .. } if command == "folder.create") => {
             toast_created_folder(app, ctx, dlg, &r);
+            closed = true;
+        }
+        Ok(r) if matches!(dlg, Dialog::NewAlbum { .. }) && r["openError"].is_string() => {
+            let error = r["openError"].as_str().unwrap_or_default();
+            app.toast_error(ctx, crate::i18n::tr_format!("Album created, but it could not be opened: {error}", error = error));
             closed = true;
         }
         Ok(r) if matches!(dlg, Dialog::NewAlbum { .. }) && r.get("skipped").and_then(serde_json::Value::as_u64).is_some_and(|n| n > 0) => {
@@ -1370,11 +1376,20 @@ fn new_album_body(app: &mut LightcraftApp, ui: &mut egui::Ui, confirm: &mut bool
     if dialog_field(ui, "field:albumName", name, "Name") {
         *confirm = true;
     }
-    // as in Lightroom, the option is only there when something is selected
-    if !*folder && !app.session.selected().is_empty() {
+    if *folder {
+        return;
+    }
+    let selected = app.session.selected();
+    // Albums hold library photos; Local photos selected in the browser are not yet members.
+    let count = selected.iter().filter(|id| app.session.catalog.photo(**id).is_some_and(|p| !p.local)).count();
+    if count > 0 {
         ui.add_space(6.0);
-        let r = ui.checkbox(include_selected, crate::i18n::tr("Include selected photos"));
+        let text = format!("{} ({count})", crate::i18n::tr("Include selected photos"));
+        let r = ui.checkbox(include_selected, text);
         crate::widgets::register(ui, "check:albumIncludeSelected", r.rect);
+    } else if !selected.is_empty() {
+        ui.add_space(6.0);
+        ui.label(crate::panels::grid::albums_hint());
     }
 }
 

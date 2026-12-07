@@ -60,7 +60,7 @@ fn detail_line(t: &TaskInfo) -> String {
 }
 
 /// Draw the stack (called every frame, after the panels and dialogs).
-pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
+pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, top: f32) {
     // (a task waiting in line has nothing to show yet and no progress to draw: agents see it in `activity.list`)
     let all: Vec<TaskInfo> = app.session.activity.list().into_iter().filter(|t| !t.waiting).collect();
     if all.is_empty() {
@@ -79,11 +79,13 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
     let mut cancel = None;
     let mut toggle = false;
     let frame = egui::Frame::NONE.fill(t.chrome).stroke(Stroke::new(1.0, t.field_border)).corner_radius(6).inner_margin(Margin::same(MARGIN));
+    let content = ctx.content_rect();
+    let bounds = egui::Rect::from_min_max(pos2(content.left(), top.clamp(content.top(), content.bottom())), content.max);
     let area_resp = egui::Area::new(egui::Id::unique("activity-stack"))
         .order(egui::Order::Middle)
-        .default_pos(pos2(8.0, t.top_bar_h + 8.0))
+        .default_pos(bounds.min + vec2(8.0, 8.0))
         .movable(true)
-        .constrain(true)
+        .constrain_to(bounds)
         .show(ctx, |ui| {
             // An area lays out in the size it had last frame, and the scroll area would take that as all the room there
             // is: the stack would never grow when rows are added. Give it the whole height below its position instead
@@ -94,7 +96,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
             let space_below = (ctx.content_rect().bottom() - ui.cursor().top() - 16.0).max(0.0);
             // Cap at the true viewport capacity so the stack never claims more height
             // than the viewport can provide, even when it is shorter than `footer_reserve`.
-            let max_stack_h = (ctx.content_rect().height() - 16.0).max(0.0);
+            let max_stack_h = (bounds.height() - 16.0).max(0.0);
             let available_h = space_below.clamp(max_stack_h.min(footer_reserve), max_stack_h);
             ui.set_max_height(available_h);
             let frame_resp = frame.show(ui, |ui| {

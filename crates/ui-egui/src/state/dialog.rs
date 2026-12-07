@@ -60,7 +60,7 @@ pub enum Dialog {
         settings: lightcraft_engine::slideshow_export::ExportSettings,
     },
     /// `parent`: the folder to create it in (none: the top level). `include_selected`: the new album
-    /// holds the selected photos (Lightroom's "Include selected photos"; folders hold none).
+    /// holds the selected photos (folders hold none). `open_after` brings the new album into view.
     NewAlbum {
         name: String,
         folder: bool,
@@ -68,6 +68,8 @@ pub enum Dialog {
         parent: Option<u64>,
         #[serde(default = "yes")]
         include_selected: bool,
+        #[serde(default)]
+        open_after: bool,
     },
     RenameAlbum {
         id: u64,

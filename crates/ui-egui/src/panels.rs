@@ -26,6 +26,7 @@ pub mod people;
 pub mod person;
 pub mod presets;
 pub mod profiles;
+pub(crate) mod quick_actions;
 pub mod right;
 pub mod second;
 pub mod slideshow;

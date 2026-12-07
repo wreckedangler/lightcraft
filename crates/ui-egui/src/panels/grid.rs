@@ -791,7 +791,9 @@ fn cell(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, r: Rect, view: 
     let state = app.session.selection.state_of(id);
     let selected = state != lightcraft_engine::SelectionState::NotSelected;
     let spoken = cell_description(app, &photo);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &spoken));
+    let selecting = app.photo_selection_mode && app.ui.keyword_painter.is_none();
+    let role = if selecting { egui::Role::CheckBox } else { egui::Role::Button };
+    resp.widget_info(|| egui::WidgetInfo::selected(role, resp.enabled(), selected, &spoken));
     let p = ui.painter();
     let img_rect = if square {
         let base = if selected { t.cell_selected } else { t.cell };
@@ -824,7 +826,29 @@ fn cell(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, r: Rect, view: 
         surround: square,
     };
     let badge = crate::thumb::overlay(app, ui, &overlay);
+    if selecting {
+        paint_selection_mark(ui, &t, id, photo_rect, selected);
+    }
     cell_interaction(app, ui, &resp, id, &photo, badge);
+}
+
+/// A visual check box on the photo. The cell remains its one pointer and keyboard target.
+fn paint_selection_mark(ui: &egui::Ui, t: &Tokens, id: PhotoId, photo: Rect, selected: bool) {
+    let side = photo.width().min(photo.height()).min(22.0);
+    if side <= 0.0 {
+        return;
+    }
+    // Leave the lower rating/flag band free, even when it's hidden for this photo.
+    let left = (photo.left() + 6.0).min(photo.right() - side);
+    let top = (photo.bottom() - 28.0 - side).max(photo.top());
+    let mark = Rect::from_min_size(pos2(left, top), vec2(side, side));
+    let (fill, ink) = if selected { (t.text, t.canvas) } else { (t.canvas, t.text) };
+    let painter = ui.painter();
+    painter.rect(mark, 4.0, fill, Stroke::new(1.5, ink), StrokeKind::Inside);
+    if selected {
+        paint(painter, mark.shrink(side * 0.14), Icon::Check, ink);
+    }
+    crate::widgets::register_geometry(ui.ctx(), format!("badge:selection:{}", id.0), mark);
 }
 
 pub(crate) fn cell_description(app: &LightcraftApp, photo: &lightcraft_catalog::Photo) -> String {
@@ -921,18 +945,23 @@ fn cell_interaction(
         }
         return;
     }
-    if resp.clicked() {
+    let selecting = app.photo_selection_mode;
+    let double_click = resp.double_clicked();
+    // egui can report the second click as a triple click when another tile was
+    // clicked shortly before it. Subsequent clicks on the same tile toggle it only once.
+    let repeated_click = selecting && (double_click || resp.triple_clicked());
+    if resp.clicked() && !repeated_click {
         let m = ui.input(|i| i.modifiers);
         let mode = if m.shift {
             "range"
-        } else if m.command {
+        } else if m.command || selecting {
             "toggle"
         } else {
             "replace"
         };
         let _ = app.run("library.select", json!({"ids": [id.0], "mode": mode}));
     }
-    if resp.double_clicked() {
+    if double_click && !selecting {
         let _ = app.run("library.select", json!({"ids": [id.0]}));
         let _ = app.run("view.detail", json!({}));
     }

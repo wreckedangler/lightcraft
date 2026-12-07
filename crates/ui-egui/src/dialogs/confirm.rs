@@ -9,6 +9,18 @@ fn created_in(app: &mut LightcraftApp, command: &str, params: serde_json::Value)
     Ok(r)
 }
 
+fn open_created_album(app: &mut LightcraftApp, id: u64) -> Result<(), String> {
+    // Keep the user's filters available through Enable Filters, but show the album's contents first.
+    if app.session.filter != Default::default() {
+        app.run("library.toggleFilters", json!({}))?;
+    }
+    app.run("library.source", json!({"kind": "album", "id": id}))?;
+    app.photo_selection_mode = false;
+    app.run("view.photoGrid", json!({}))?;
+    app.run("ui.dock", json!({"operation": "open", "panel": "library"}))?;
+    Ok(())
+}
+
 /// The albums an Album rule in smart album `editing` picks from, in the sidebar's order: the album
 /// itself and any smart album that tests it (testing it back would loop) are blocked, with why.
 pub(crate) fn album_entries(cat: &lightcraft_catalog::Catalog, editing: Option<u64>) -> Vec<crate::album_picker::AlbumEntry> {
@@ -51,8 +63,21 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
             }
             r
         }
-        Dialog::NewAlbum { name, folder, parent, include_selected } => {
-            created_in(app, "album.create", json!({"name": name, "folder": folder, "addSelected": !folder && *include_selected, "parent": parent}))
+        Dialog::NewAlbum { name, folder, parent, include_selected, open_after } => {
+            let mut made = created_in(
+                app,
+                "album.create",
+                json!({"name": name, "folder": folder, "addSelected": !folder && *include_selected, "parent": parent}),
+            )?;
+            if *open_after
+                && !folder
+                && let Some(id) = made["id"].as_u64()
+                && let Err(error) = open_created_album(app, id)
+            {
+                // Creating succeeded, so the dialog must not encourage submitting it twice.
+                made["openError"] = json!(error);
+            }
+            Ok(made)
         }
         Dialog::RenameAlbum { id, name } => app.run("album.rename", json!({"id": id, "name": name})),
         Dialog::TextPrompt { value, command, params, key, .. } => {

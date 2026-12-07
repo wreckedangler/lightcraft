@@ -90,6 +90,7 @@ impl LightcraftApp {
             image_rect: None,
             grid_scroll: None,
             film_scroll: None,
+            photo_selection_mode: false,
             widgets: vec![],
             widget_hits: vec![],
             next_widgets: vec![],

@@ -212,6 +212,68 @@ fn click_at(h: &mut Headless, at: egui::Pos2) {
     h.step();
 }
 
+#[test]
+fn selection_mode_toggles_photos_and_keeps_double_clicks_in_the_grid() {
+    for view in [ViewMode::PhotoGrid, ViewMode::SquareGrid] {
+        let mut s = Session::new();
+        for i in 1..=3 {
+            let path = format!("/lightcraft-grid-test/selection-mode-{i}.jpg");
+            let photo = Photo::new(PhotoId(i), Source::File { path }, &format!("Photo {i}.jpg"), "JPEG", 600, 400, "2026-01-01T00:00:00");
+            s.catalog.apply(Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+        }
+        let mut h = Headless::new(LightcraftApp::new(s, Services::default()), [1200.0, 800.0], 1.0);
+        h.app.ui.view = view;
+        h.app.ui.thumb_size = 140.0;
+        h.step();
+        h.step();
+        let marker = |h: &Headless, id: u64| widget(h, &format!("badge:selection:{id}"));
+        let tile = |h: &Headless, id: u64| widget(h, &format!("thumb:{id}")).unwrap();
+        assert!(marker(&h, 1).is_none(), "{view:?}: usual grid has no check boxes");
+
+        h.app.photo_selection_mode = true;
+        h.step();
+        // The marker is inside the photo's cell but has no separate hit target; clicking it
+        // activates the existing tile, just like clicking the image does.
+        let check = marker(&h, 1).expect("selection check box");
+        assert!(tile(&h, 1).contains_rect(check));
+        assert!(!h.app.widget_hits.iter().any(|(id, _)| id == "badge:selection:1"));
+        click_at(&mut h, check.center());
+        let second = tile(&h, 2).center();
+        click_at(&mut h, second);
+        assert_eq!(h.app.session.selection.ids, [PhotoId(1), PhotoId(2)]);
+
+        let third = tile(&h, 3).center();
+        click_at(&mut h, third);
+        assert!(h.app.session.selection.contains(PhotoId(3)), "the first click selected the photo");
+        click_at(&mut h, third);
+        assert_eq!(h.app.ui.view, view);
+        assert_eq!(h.app.session.selection.ids, [PhotoId(1), PhotoId(2), PhotoId(3)], "a double-click toggles once");
+        let first = tile(&h, 1).center();
+        click_at(&mut h, first);
+        assert_eq!(h.app.session.selection.ids, [PhotoId(2), PhotoId(3)], "a chosen photo can be unselected");
+
+        let visible = h.app.session.visible().to_vec();
+        let anchor = visible.first().unwrap().0;
+        let end = visible.last().unwrap().0;
+        let r = h.request("engine.execute", json!({"command": "library.select", "params": {"ids": [anchor]}}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        h.time += 1.0;
+        h.step();
+        let r = h.request("ui.clickWidget", json!({"id": format!("thumb:{end}"), "shift": true}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(h.app.session.selection.ids, visible, "Shift-click still selects the range");
+
+        h.app.photo_selection_mode = false;
+        h.time += 1.0;
+        h.step();
+        assert!(marker(&h, 1).is_none());
+        click_at(&mut h, first);
+        assert_eq!(h.app.session.selection.ids, [PhotoId(1)], "ordinary clicks replace the selection");
+        click_at(&mut h, first);
+        assert_eq!(h.app.ui.view, ViewMode::Detail, "ordinary double-clicks open the photo");
+    }
+}
+
 /// Double-clicking a stack badge expands or collapses the stack, as in Lightroom (issue #2233): its
 /// second click used to undo the first, and the stack stayed as it was. A single click still toggles it.
 #[test]

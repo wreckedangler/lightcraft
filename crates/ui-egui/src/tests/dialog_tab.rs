@@ -51,7 +51,7 @@ fn tab_order(dialog: Dialog) -> Vec<String> {
 
 #[test]
 fn new_album_opens_on_its_name_and_tab_reaches_the_check_box_cancel_and_ok() {
-    let order = tab_order(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true });
+    let order = tab_order(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true, open_after: false });
     assert_eq!(order[..4], ["field:albumName", "check:albumIncludeSelected", "button:dialogCancel", "button:dialogOk"], "{order:?}");
 }
 
@@ -80,7 +80,7 @@ fn save_metadata_preset_opens_on_its_name_and_tab_reaches_cancel_and_ok() {
 #[test]
 fn shift_tab_goes_back_from_ok_to_the_name() {
     let mut h = demo_with_selection();
-    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true });
+    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true, open_after: false });
     for _ in 0..4 {
         h.step();
     }
@@ -97,7 +97,7 @@ fn shift_tab_goes_back_from_ok_to_the_name() {
 #[test]
 fn the_name_still_takes_typing_and_enter_after_opening() {
     let mut h = demo_with_selection();
-    h.app.ui.dialog = Some(Dialog::NewAlbum { name: String::new(), folder: false, parent: None, include_selected: false });
+    h.app.ui.dialog = Some(Dialog::NewAlbum { name: String::new(), folder: false, parent: None, include_selected: false, open_after: false });
     for _ in 0..4 {
         h.step();
     }
@@ -113,7 +113,7 @@ fn the_name_still_takes_typing_and_enter_after_opening() {
 #[test]
 fn escape_still_cancels_after_tabbing_away_from_the_name() {
     let mut h = demo_with_selection();
-    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true });
+    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true, open_after: false });
     for _ in 0..4 {
         h.step();
     }
@@ -125,7 +125,7 @@ fn escape_still_cancels_after_tabbing_away_from_the_name() {
 #[test]
 fn a_click_on_a_check_box_leaves_return_confirming_the_name() {
     let mut h = demo_with_selection();
-    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true });
+    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true, open_after: false });
     for _ in 0..4 {
         h.step();
     }
@@ -142,7 +142,7 @@ fn a_click_on_a_check_box_leaves_return_confirming_the_name() {
 #[test]
 fn a_refused_return_leaves_the_name_focused_for_the_correction() {
     let mut h = demo_with_selection();
-    h.app.ui.dialog = Some(Dialog::NewAlbum { name: String::new(), folder: false, parent: None, include_selected: false });
+    h.app.ui.dialog = Some(Dialog::NewAlbum { name: String::new(), folder: false, parent: None, include_selected: false, open_after: false });
     for _ in 0..4 {
         h.step();
     }
@@ -150,4 +150,68 @@ fn a_refused_return_leaves_the_name_focused_for_the_correction() {
     h.step();
     assert!(h.app.ui.dialog.is_some(), "an empty name is refused and the dialog stays");
     assert_eq!(focused(&h).as_deref(), Some("field:albumName"), "the field has the focus again");
+}
+
+#[test]
+fn create_album_opens_the_album_with_only_eligible_photos_and_shelves_filters() {
+    use lightcraft_catalog::{Op, Photo, Source};
+    use lightcraft_engine::LibrarySource;
+
+    let mut h = demo_with_selection();
+    let kept = h.app.session.selected()[0];
+    let local = h.app.session.catalog.alloc_photo_id();
+    let mut photo =
+        Photo::new(local, Source::File { path: "/synthetic/only-local.jpg".into() }, "only-local.jpg", "JPEG", 30, 20, "2026-01-01T10:00:00");
+    photo.local = true;
+    h.app.session.catalog.apply(Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+    if h.app.ui.left_panel {
+        h.app.run("ui.dock", json!({"operation": "close", "panel": "library"})).unwrap();
+    }
+    assert!(!h.app.ui.left_panel);
+    h.app.run("view.sidebarSection", json!({"section": "albums", "show": false, "collapsed": true})).unwrap();
+    h.app.run("library.filter", json!({"text": "no matching file name"})).unwrap();
+    h.app.run("library.select", json!({"ids": [kept.0, local.0]})).unwrap();
+    h.app.run("view.detail", json!({})).unwrap();
+    h.app.run("dialog.newAlbum", json!({"name": "Delivery", "openAfter": true})).unwrap();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.painted_text().iter().any(|s| s == "Include selected photos (1)"));
+    assert!(matches!(&h.app.ui.dialog, Some(Dialog::NewAlbum { include_selected: true, .. })));
+    key(&mut h, json!({"key": "Enter"}));
+    h.settle(T);
+    assert!(h.app.ui.dialog.is_none());
+    let album = h.app.session.catalog.albums().find(|a| a.name == "Delivery").unwrap();
+    let album_id = album.id;
+    assert_eq!(album.photos, vec![kept]);
+    assert_eq!(h.app.session.source, LibrarySource::Album(album_id));
+    assert_eq!(h.app.session.visible_cloned(), vec![kept]);
+    assert_eq!(h.app.ui.view, crate::state::ViewMode::PhotoGrid);
+    let row = format!("source:album:{}", album_id.0);
+    assert!(h.app.widgets.iter().any(|(id, _)| id == &row));
+    assert_eq!(focused(&h).as_deref(), Some(row.as_str()));
+    h.app.run("library.toggleFilters", json!({})).unwrap();
+    assert_eq!(h.app.session.filter.text, "no matching file name");
+}
+
+#[test]
+fn create_album_opens_an_empty_album_without_a_selection_option() {
+    let mut h = demo_with_selection();
+    h.app.run("library.select", json!({"ids": []})).unwrap();
+    h.app.run("view.photoGrid", json!({})).unwrap();
+    h.app.photo_selection_mode = true;
+    h.app.run("dialog.newAlbum", json!({"name": "Future photos", "openAfter": true})).unwrap();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(!h.app.widgets.iter().any(|(id, _)| id == "check:albumIncludeSelected"));
+    let r = h.request("ui.clickWidget", json!({"id": "button:dialogOk"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(T);
+    assert!(h.app.ui.dialog.is_none());
+    assert!(!h.app.photo_selection_mode);
+    let album = h.app.session.catalog.albums().find(|a| a.name == "Future photos").unwrap();
+    assert!(album.photos.is_empty());
+    assert_eq!(h.app.session.source, lightcraft_engine::LibrarySource::Album(album.id));
+    assert_eq!(h.app.ui.view, crate::state::ViewMode::PhotoGrid);
 }

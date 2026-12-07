@@ -166,6 +166,9 @@ fn draw_row(app: &mut LightcraftApp, ui: &mut egui::Ui, row: Row) -> egui::Respo
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), sense);
     if scroll_asked(ui, id) {
         ui.scroll_to_rect_animation(r, None, egui::style::ScrollAnimation::none());
+        if selected && id.starts_with("album:") {
+            resp.request_focus();
+        }
     }
     register(ui, format!("source:{id}"), r);
     let mark_w = if mark.is_some() { MARK_W } else { 0.0 };
