@@ -20,6 +20,10 @@ still apply.
 The workflow replaces assets when it updates an existing draft. It stops rather than overwriting a
 release that has already been published, so bump the version before producing another release.
 
+For a downstream desktop build, set `LIGHTCRAFT_UPDATE_REPOSITORY` to its GitHub `owner/repository`
+at build time. LightCraft checks that repository's stable releases. Platform signing requirements
+still apply.
+
 ## Builds and artifacts
 
 Release jobs build macOS universal, Windows x86/x64/ARM64, Linux x86_64/aarch64/riscv64, FreeBSD x86_64,
