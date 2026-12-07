@@ -1562,6 +1562,27 @@ fn side_by_side_batches_report_failures_in_order() {
 }
 
 #[test]
+fn batch_report_retains_a_preflight_failure_and_exports_the_rest() {
+    let mut s = crate::Session::with_demo();
+    let valid = s.active().unwrap();
+    let missing = lightcraft_catalog::PhotoId(9_496);
+    let o = ExportOptions::from_json(&json!({"format": "jpeg", "width": 40}));
+    let ids = [missing, valid];
+    assert!(prepare_batch(&mut s, &ids, &o).is_err(), "fail-fast API");
+    let items = super::prepare_batch_for_report(&mut s, &ids, &o).unwrap();
+    let to = Destination { dir: "out".into(), exact: None };
+    let mut written = Vec::new();
+    let mut write = |p: &str, _: &[u8]| {
+        written.push(p.to_string());
+        Ok(())
+    };
+    let report = super::run_batch(items, &o, &to, &mut write, &|_| false, false, &mut |_, _| true).unwrap();
+    assert_eq!(report[0]["photo"], missing.0);
+    assert_eq!(report[0]["error"], "no such photo");
+    assert_eq!(report[1]["path"], written[0]);
+}
+
+#[test]
 fn export_weights_follow_the_source_and_output_sizes() {
     use crate::media::SourceLevel;
     let mb = |b: usize| b >> 20;

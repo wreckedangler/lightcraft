@@ -185,8 +185,33 @@ fn presets_conflicts_and_subfolders() {
     let (files, written) = batch(&mut s, &ids, &ExportOptions { conflict: crate::export::Conflict::Skip, ..o.clone() });
     assert_eq!(files.iter().filter(|f| f["skipped"] == "out/Sub/LC01347.png").count(), 2, "{files:?}");
     assert!(written.is_empty());
-    let (_, written) = batch(&mut s, &ids[..1], &ExportOptions { conflict: crate::export::Conflict::Overwrite, ..o });
-    assert_eq!(written, ["out/Sub/LC01347.png"]);
+    let (files, written) = batch(&mut s, &ids, &ExportOptions { conflict: crate::export::Conflict::Overwrite, ..o });
+    assert_eq!(written, ["out/Sub/LC01347.png", "out/Sub/LC01347-2.png"]);
+    assert_eq!(files[0]["path"], written[0], "replace the existing file when requested");
+    assert_eq!(files[1]["path"], written[1], "preserve both outputs produced in this run");
+}
+
+#[test]
+fn a_sidecar_failure_does_not_release_the_photo_already_written() {
+    use crate::export::{Destination, prepare_batch, run_batch};
+    let (mut s, id, dir, _, _) = library_with_jpeg("export-partial-collision");
+    let o = ExportOptions::from_json(&json!({"format": "original", "conflict": "overwrite", "naming": "shared"}));
+    let to = Destination { dir: "out".into(), exact: None };
+    let items = prepare_batch(&mut s, &[id, id], &o).unwrap();
+    let mut written = Vec::new();
+    let mut write = |p: &str, _: &[u8]| {
+        if p == "out/shared.xmp" {
+            return Err("cannot write the XMP sidecar".into());
+        }
+        written.push(p.to_string());
+        Ok(())
+    };
+    let files = run_batch(items, &o, &to, &mut write, &|_| false, false, &mut |_, _| true).unwrap();
+    assert_eq!(written, ["out/shared.jpg", "out/shared-2.jpg", "out/shared-2.xmp"]);
+    assert_eq!(files[0]["partialPaths"], json!(["out/shared.jpg"]));
+    assert_eq!(files[0]["error"], "cannot write the XMP sidecar");
+    assert_eq!(files[1]["path"], "out/shared-2.jpg");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Each of the four named delivery-target built-ins: listed as built-in, expanded to the settings the

@@ -1615,6 +1615,7 @@ fn ui_commands_11(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
             }
         }
         "file.importPresets" => file_import_presets_command(app, ctx, id, p),
+        "file.importExportPreset" => file_import_export_preset_command(app, ctx, id, p),
         "file.importKeywords" => file_import_keywords_command(app, ctx, id, p),
         "file.exportKeywords" => file_export_keywords_command(app, ctx, id, p),
         "dialog.saveMaskEffect" => {
@@ -2217,6 +2218,42 @@ fn toast_import_news(app: &mut LightcraftApp, ctx: &egui::Context, news: &Import
         msg += &crate::i18n::tr_format!(" · {} failed: {}", news.problems.len(), detail);
     }
     app.toast_error(ctx, msg);
+}
+
+/// The `file.importExportPreset` command.
+fn file_import_export_preset_command(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Value) -> Result<Value, String> {
+    let path = match p.get("path") {
+        Some(path) => path.as_str().ok_or("path must be a string")?.to_string(),
+        None => {
+            let request = PickRequest::file(crate::i18n::tr("Import Export Preset"), crate::i18n::tr("Lightroom Export Preset"), &["lrtemplate"]);
+            match crate::pick::ask(app, id, p, "path", request, |s| s.pick_preset_files.as_mut().map(|f| f())) {
+                Picked::Now(paths) => match paths.as_slice() {
+                    [] => return Ok(Value::Null),
+                    [path] => path.clone(),
+                    _ => return Err(crate::i18n::tr("Select one export preset at a time.").into()),
+                },
+                Picked::Later => return Ok(Value::Null),
+                Picked::Unavailable => return Err(crate::i18n::tr("No file dialog is available.").into()),
+            }
+        }
+    };
+    let got = app.session.execute("export.importPreset", &json!({"path": path})).map_err(|e| e.to_string())?;
+    let name = got["name"].as_str().unwrap_or_default();
+    let mut message = if got["alreadyImported"] == true {
+        crate::i18n::tr_format!("Export preset “{name}” is already imported.", name = name)
+    } else {
+        crate::i18n::tr_format!("Imported export preset “{name}”.", name = name)
+    };
+    let omitted = got["omitted"].as_array().into_iter().flatten().filter_map(Value::as_str).map(crate::i18n::tr).collect::<Vec<_>>();
+    if omitted.is_empty() {
+        app.toast(ctx, message);
+    } else {
+        let options = omitted.join(", ");
+        message.push(' ');
+        message.push_str(&crate::i18n::tr_format!("Settings not imported: {options}.", options = options));
+        app.toast_error(ctx, message);
+    }
+    Ok(got)
 }
 
 /// The `file.importPresets` command.

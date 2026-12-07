@@ -87,3 +87,30 @@ fn a_broken_cube_says_why() {
     assert!(t.contains("1 profile") && t.contains("Broken"), "{t}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lightroom_export_preset_picker_saves_settings_and_reports_omissions() {
+    let dir = temp_dir("export-preset");
+    let template = dir.join("Delivery.lrtemplate");
+    std::fs::write(
+        &template,
+        r#"s = { title = "Delivery", type = "Export", value = { LR_format = "JPEG", LR_jpeg_quality = 0.81, LR_useWatermark = true } }"#,
+    )
+    .unwrap();
+    let mut h = app();
+    h.app.services.picker = Some(Box::new(move |request| {
+        assert_eq!(request.kind, crate::pick::PickKind::File);
+        assert_eq!(request.filter.unwrap().1, &["lrtemplate"]);
+        let (answer, receiver) = std::sync::mpsc::channel();
+        answer.send(vec![template.to_string_lossy().into_owned()]).unwrap();
+        Ok(receiver)
+    }));
+    let r = h.request("engine.execute", json!({"command": "file.importExportPreset", "params": {}}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+
+    let params = h.app.session.export_params(&json!({"preset": "Delivery"})).unwrap();
+    assert_eq!(params["quality"], 81);
+    assert!(toast(&h).contains("Watermark"), "{}", toast(&h));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -126,6 +126,35 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(list(s))
 }
 
+fn import_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "export.importPreset";
+    let path = p.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(ID, "missing path"))?;
+    let path = std::path::Path::new(path);
+    if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("lrtemplate")) {
+        return Err(bad(ID, "choose a Lightroom Classic .lrtemplate export preset"));
+    }
+    let bytes = crate::read_file::read_regular(path, crate::export::lightroom_preset::MAX_BYTES).map_err(|e| bad(ID, e.to_string()))?;
+    let (preset, omitted) = crate::export::lightroom_preset::read(path, &bytes).map_err(|e| bad(ID, e))?;
+    let all = s.all_export_presets();
+    for index in 1.. {
+        let name = if index == 1 { preset.name.clone() } else { format!("{} ({index})", preset.name) };
+        if let Some((existing, builtin)) = all.iter().find(|(other, _)| other.name.eq_ignore_ascii_case(&name)) {
+            if !builtin && existing.params == preset.params {
+                return Ok(json!({"name": existing.name, "omitted": omitted, "alreadyImported": true}));
+            }
+            continue;
+        }
+        let old_len = s.export_presets.len();
+        if let Err(error) = save(s, &json!({"name": name, "params": preset.params})) {
+            // Saving failed after inserting the preset in memory. Keep the prior list intact.
+            s.export_presets.truncate(old_len);
+            return Err(error);
+        }
+        return Ok(json!({"name": name, "omitted": omitted, "alreadyImported": false}));
+    }
+    Err(bad(ID, "unable to name the preset"))
+}
+
 /// `export.addToPhotos`: there is a runner (the desktop app and lightcraft-cli on macOS).
 #[cfg(not(target_arch = "wasm32"))]
 fn photos_enabled(s: &Session) -> std::result::Result<(), String> {
@@ -224,6 +253,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "{name, params?: app.export params (default: the last export's)} — adds or replaces a user preset, saved with the library → presets",
             always,
             save
+        ),
+        // External input that cannot be read again when replaying a journal.
+        cmd!(
+            query "export.importPreset",
+            "Import Export Preset",
+            [],
+            None,
+            "{path} — reads a Lightroom Classic .lrtemplate export preset and saves its supported settings → {name, omitted, alreadyImported}",
+            always,
+            import_preset
         ),
         cmd!("export.deletePreset", "Delete Export Preset", [], None, "{name} — removes a user preset → presets", always, delete),
         cmd!(

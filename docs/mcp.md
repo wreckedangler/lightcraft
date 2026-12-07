@@ -341,6 +341,15 @@ the terminal running `lightcraft-cli`) to control Photos. After that, any client
 read to the user's Photos library (and so to iCloud Photos when that is on), not only exported ones: see [Who
 can add what](apple-photos.md#how-it-works).
 
+## Lightroom Classic export presets
+
+Use **File → Export… → Import Export Preset…** to save a Lightroom Classic `.lrtemplate` as a
+LightCraft export preset. Choose the destination in LightCraft. Review the import report for settings
+that did not carry over, such as a Lightroom watermark, export action or an overwrite policy.
+
+In automation, use `export.importPreset {path}` and pass the returned `name` as `preset` to
+`app.export`. Set `dir` to the export folder. `export.presets` lists the preset and its settings.
+
 ## Export progress and cancellation
 
 Headless direct `export`, `command_run` / `run_command` with `app.export`, and `cmd_app_export`
@@ -367,3 +376,8 @@ an input error, even when output fails.
 
 Connect mode and exports inside `command_batch` remain synchronous and do not report MCP
 progress or cancellation. Use a direct headless export call for this behavior.
+
+When photos in the same batch would write to the same name, **Overwrite** adds a number to later
+outputs. It can still replace a file that already existed before the batch. If a desktop batch
+ends with missing outputs, **Export Report** lists the affected originals and the reason for each.
+In connect mode, `ui.inspect` also exposes those details under `export.last`.

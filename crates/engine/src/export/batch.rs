@@ -8,7 +8,7 @@ use super::prepare::{Destination, Exported, PreparedExport};
 /// either is taken. A path that is a catalogued original (or its sidecar) is refused whatever the
 /// policy. `progress(done, next file)` is called before each photo; returning false cancels the
 /// rest. Returns one JSON object per photo: `{path, width, height, bytes, sidecars}`,
-/// `{skipped: path}` or (unless `stop_on_error`) `{photo, file, error}`.
+/// `{skipped: path, conflictPath}` or (unless `stop_on_error`) `{photo, file, error, partialPaths?}`.
 ///
 /// Several photos render side by side ([`export_parallelism`], within the memory of
 /// [`crate::memory::export_gate`]), so one photo's decode, encode or GPU wait overlaps another's

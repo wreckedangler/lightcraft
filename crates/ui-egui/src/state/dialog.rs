@@ -37,6 +37,11 @@ pub struct NameEdit {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Dialog {
+    /// The photos that didn't complete in a finished batch, readable until dismissed.
+    ExportReport {
+        summary: String,
+        details: std::sync::Arc<[String]>,
+    },
     /// A Lightroom import result stays readable after its activity row disappears.
     LightroomResult {
         summary: String,

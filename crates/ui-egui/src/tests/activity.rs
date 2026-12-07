@@ -256,6 +256,8 @@ fn export_shows_a_row_and_stops_on_activity_cancel() {
     h.app.services.write_shared = Some(slow_writer(200));
     start_export(&mut h, 5);
     assert!(h.app.export.is_some(), "running in the background");
+    let err = crate::control::export_active(&mut h.app, &json!({"dir": "/lc-test-out"})).unwrap_err();
+    assert!(err.contains("already running"), "{err}");
     let tasks = h.request("ui.inspect", json!({}), T)["result"]["activity"].clone();
     assert_eq!(tasks[0]["kind"], "export", "{tasks}");
     assert_eq!(tasks[0]["total"], 5, "{tasks}");
@@ -274,6 +276,9 @@ fn dead_export_worker_leaves_no_row() {
     start_export(&mut h, 2);
     assert!(h.step_until(Duration::from_secs(60), |h| h.app.export.is_none()));
     assert!(h.app.session.activity.list().is_empty());
+    let result = h.app.last_export_result.as_ref().expect("an interrupted batch still leaves a report");
+    assert_eq!(result["counts"]["unconfirmed"], 2);
+    assert_eq!(result["counts"]["unattempted"], 0, "a dead worker cannot confirm what was attempted");
 }
 
 /// A folder of `n` stand-in JPEGs and an app whose file probe takes 100 ms each (a slow drive).

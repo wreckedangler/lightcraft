@@ -16,6 +16,7 @@ use crate::text::{TEXT_FONT as WATERMARK_FONT, cell_glyphs as watermark_cell_gly
 
 mod batch;
 mod encoding;
+pub(crate) mod lightroom_preset;
 mod options;
 mod params;
 mod place;
@@ -41,7 +42,8 @@ pub use params::{
 use place::Placer;
 pub use place::{clean_album_name, clean_subfolder, expand_subfolder, write_file, write_file_durable, write_file_new};
 pub use prepare::{
-    AfterExport, Destination, DngCompression, Exported, PreparedExport, export_batch, export_photo, output_size, prepare_batch, prepare_export,
+    AfterExport, Destination, DngCompression, Exported, PreparedExport, export_batch, export_photo, output_size, prepare_batch,
+    prepare_batch_for_report, prepare_export,
 };
 #[cfg(test)]
 use prepare::{render_weight, too_big_for_memory};

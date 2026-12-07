@@ -212,6 +212,7 @@ fn window_id(dialog: &Dialog) -> egui::Id {
     egui::Id::unique(match dialog {
         Dialog::Import { .. } => "lightcraft-import-dialog",
         Dialog::Print => "lightcraft-print-dialog",
+        Dialog::ExportReport { .. } => "lightcraft-export-report",
         Dialog::Settings { .. } => "lightcraft-settings-dialog",
         _ => "lightcraft-dialog",
     })
@@ -312,6 +313,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, blocked: bool) {
             Dialog::FaceModel { .. } => 460.0,
             Dialog::LightroomCatalog { .. } => 440.0,
             Dialog::LightroomDestination { .. } => 480.0,
+            Dialog::ExportReport { .. } => 560.0,
             Dialog::Welcome { .. } => 460.0,
             Dialog::LensDatabase { .. } => 440.0,
             Dialog::ManageEffects { .. } => 560.0,
@@ -478,6 +480,7 @@ fn dialog_title(app: &LightcraftApp, dlg: &Dialog) -> String {
         Dialog::CopySettings { .. } => "Choose Edit Settings to Copy",
         Dialog::PasteSettings { .. } => "Paste Selected Settings",
         Dialog::Export { .. } => "Export",
+        Dialog::ExportReport { .. } => "Export Report",
         Dialog::ContactSheet { .. } => "Contact Sheet PDF",
         Dialog::SlideshowExport { .. } => "Export Slideshow",
         Dialog::Print => "Print",
@@ -630,6 +633,7 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
         | Dialog::ManageEffects { .. }
         | Dialog::ViewOptions
         | Dialog::LightroomResult { .. }
+        | Dialog::ExportReport { .. }
         | Dialog::DenoiseModel { .. }
         | Dialog::FaceModel { .. } => "Close",
     }
@@ -940,6 +944,24 @@ fn whats_new_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
             }
         }
     });
+}
+
+fn export_report_body(ui: &mut egui::Ui, dlg: &Dialog, body_max: f32) {
+    let Dialog::ExportReport { summary, details } = dlg else { return };
+    ui.add(egui::Label::new(summary).wrap().selectable(true));
+    if crate::button::Button::new("Copy Report").widget("button:exportReportCopy").show(ui).clicked() {
+        ui.ctx().copy_text(format!("{summary}\n\n{}", details.join("\n")));
+    }
+    let row_height = ui.text_style_height(&egui::TextStyle::Body);
+    egui::ScrollArea::vertical()
+        .id_salt("export-report-photos")
+        .max_height((body_max - 100.0).clamp(60.0, 360.0))
+        .auto_shrink([false, true])
+        .show_rows(ui, row_height, details.len(), |ui, rows| {
+            for detail in details.get(rows).unwrap_or_default() {
+                ui.add(egui::Label::new(detail.as_str()).truncate().show_tooltip_when_elided(false).selectable(true)).on_hover_text(detail);
+            }
+        });
 }
 
 /// The body of the LightroomResult dialog.
@@ -1460,6 +1482,12 @@ fn export_preset_row(
         });
         crate::widgets::name_combo(&c.response, crate::i18n::tr("Preset"));
         crate::widgets::register(ui, "combo:exportPreset", c.response.rect);
+        #[cfg(not(target_arch = "wasm32"))]
+        if ui.button(crate::i18n::tr("Import Export Preset…")).clicked()
+            && let Err(error) = app.run("file.importExportPreset", json!({}))
+        {
+            app.toast_error(ui.ctx(), error);
+        }
         if let Some(name) = chosen
             && let Ok(params) = app.session.export_params(&json!({"preset": name}))
         {
@@ -2151,6 +2179,7 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
         Dialog::DenoiseModel { info, accepted } => crate::panels::denoise::model_dialog(app, ui, t, info, accepted),
         Dialog::FaceModel { info, accepted, .. } => crate::panels::faces::model_dialog(app, ui, t, info, accepted),
         Dialog::LightroomResult { .. } => lightroom_result_body(ui, dlg),
+        Dialog::ExportReport { .. } => export_report_body(ui, dlg, body_max),
         Dialog::SystemInfo { .. } => system_info_body(ui, t, dlg),
         Dialog::AllMetadata { .. } => all_metadata_body(ui, t, dlg),
         Dialog::SmartRules { .. } => smart_rules_body(app, ui, t, dlg),

@@ -65,6 +65,8 @@ struct RenderWork {
 
 enum Work {
     Render(Box<RenderWork>),
+    /// A photo whose export couldn't be prepared, retained in a batch that reports per-photo errors.
+    Failed(String),
     /// [`ExportFormat::Original`] (the file's bytes + an XMP sidecar) or [`ExportFormat::Dng`] (the
     /// raw data re-encoded as a lossless DNG with the edits in its XMP).
     File {
@@ -100,6 +102,25 @@ pub fn prepare_export(
 
 /// [`prepare_export`] for each of `ids` in order (`{seq}` = position, from 1).
 pub fn prepare_batch(session: &mut crate::Session, ids: &[lightcraft_catalog::PhotoId], o: &ExportOptions) -> Result<Vec<PreparedExport>, String> {
+    prepare_batch_mode(session, ids, o, false)
+}
+
+/// Keep preflight failures in their original positions so an interactive export can continue
+/// with the other photos and report an outcome for every selected photo.
+pub fn prepare_batch_for_report(
+    session: &mut crate::Session,
+    ids: &[lightcraft_catalog::PhotoId],
+    o: &ExportOptions,
+) -> Result<Vec<PreparedExport>, String> {
+    prepare_batch_mode(session, ids, o, true)
+}
+
+fn prepare_batch_mode(
+    session: &mut crate::Session,
+    ids: &[lightcraft_catalog::PhotoId],
+    o: &ExportOptions,
+    report: bool,
+) -> Result<Vec<PreparedExport>, String> {
     let guard = std::sync::Arc::new(session.original_guard());
     // the whole batch goes to one dated folder: the time is read once
     let now = super::place::local_now();
@@ -107,7 +128,22 @@ pub fn prepare_batch(session: &mut crate::Session, ids: &[lightcraft_catalog::Ph
         crate::LibrarySource::Album(aid) => session.catalog.album(aid).map(|a| a.name.clone()),
         _ => None,
     };
-    ids.iter().enumerate().map(|(i, id)| prepare_guarded(session, *id, o, i + 1, guard.clone(), now, album_name.as_deref())).collect()
+    ids.iter()
+        .copied()
+        .enumerate()
+        .map(|(i, photo)| match prepare_guarded(session, photo, o, i + 1, guard.clone(), now, album_name.as_deref()) {
+            Err(error) if report => Ok(PreparedExport {
+                photo,
+                file_name: session.catalog.photo(photo).map(|p| p.file_name.clone()).unwrap_or_else(|| format!("Photo {}", photo.0)),
+                source_dir: None,
+                subfolder: String::new(),
+                work: Work::Failed(error),
+                guard: guard.clone(),
+                weight: 0,
+            }),
+            result => result,
+        })
+        .collect()
 }
 
 fn prepare_guarded(
@@ -227,6 +263,7 @@ impl PreparedExport {
     pub fn run(self) -> Result<Exported, String> {
         let file_name = self.file_name;
         match self.work {
+            Work::Failed(error) => Err(error),
             Work::Render(w) => {
                 let RenderWork { job, hdr_job, meta, opts } = *w;
                 let result = job.run();

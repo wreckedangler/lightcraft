@@ -1,6 +1,8 @@
 use super::ExportOptions;
 use super::options::{Conflict, DestinationMode};
 use super::prepare::{Destination, Exported};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// Write an exported or rendered file on disk: its folder is created if needed, and the file is
 /// replaced atomically ([`lightcraft_catalog::safe_file::write_atomic_nosync`]: a temp file
@@ -49,7 +51,9 @@ pub(super) struct Placer<'a> {
     o: &'a ExportOptions,
     to: &'a Destination,
     pub(super) single: bool,
-    taken: std::collections::HashSet<String>,
+    taken: HashSet<PathBuf>,
+    directories: HashMap<PathBuf, PathBuf>,
+    next_suffix: HashMap<PathBuf, usize>,
     pub(super) out: Vec<serde_json::Value>,
     write: &'a mut dyn FnMut(&str, &[u8]) -> Result<(), String>,
     exists: &'a dyn Fn(&str) -> bool,
@@ -58,6 +62,15 @@ pub(super) struct Placer<'a> {
 
 fn join_path(a: &str, b: &str) -> String {
     if a.is_empty() { b.to_string() } else { format!("{}/{b}", a.trim_end_matches('/')) }
+}
+
+/// With Overwrite, compare names conservatively so the batch also preserves both outputs on case-
+/// or normalization-insensitive volumes. The other policies already check the destination disk.
+fn target_key(directory: &Path, file: &str, fold: bool) -> PathBuf {
+    use unicode_normalization::UnicodeNormalization;
+    let path = Path::new(file);
+    let target = directory.join(path.file_name().unwrap_or(path.as_os_str()));
+    if fold { PathBuf::from(target.to_string_lossy().nfd().flat_map(char::to_lowercase).collect::<String>()) } else { target }
 }
 
 /// A subfolder that stays inside the destination folder (issue #2571): `\`, `:` and NUL become `_`
@@ -171,7 +184,34 @@ impl<'a> Placer<'a> {
         exists: &'a dyn Fn(&str) -> bool,
         stop_on_error: bool,
     ) -> Placer<'a> {
-        Placer { o, to, single: false, taken: Default::default(), out: Vec::new(), write, exists, stop_on_error }
+        Placer {
+            o,
+            to,
+            single: false,
+            taken: HashSet::new(),
+            directories: HashMap::new(),
+            next_suffix: HashMap::new(),
+            out: Vec::new(),
+            write,
+            exists,
+            stop_on_error,
+        }
+    }
+
+    /// The same folder can be reached through two stored paths (e.g. a symlink). Cache resolved
+    /// directories; a directory not yet present will be resolved again after its first write.
+    fn directory_key(&mut self, file: &str) -> PathBuf {
+        let parent = Path::new(file).parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        if let Some(key) = self.directories.get(parent) {
+            return key.clone();
+        }
+        match parent.canonicalize() {
+            Ok(key) => {
+                self.directories.insert(parent.to_path_buf(), key.clone());
+                key
+            }
+            Err(_) => parent.to_path_buf(),
+        }
     }
 
     /// The folder photo `name` (its original in `source_dir`) is written to: the batch's folder or
@@ -211,7 +251,7 @@ impl<'a> Placer<'a> {
         // an exact file path needs no folder
         let dir = if self.to.exact.is_some() && self.single { Ok(String::new()) } else { self.folder_for(&name, source_dir, subfolder) };
         let (o, exists) = (self.o, self.exists);
-        let (dir, e) = match dir.and_then(|dir| e.map(|e| (dir, e))) {
+        let (dir, e) = match e.and_then(|e| dir.map(|dir| (dir, e))) {
             Ok(v) => v,
             Err(err) if self.stop_on_error => return Err(err),
             Err(err) => {
@@ -222,32 +262,46 @@ impl<'a> Placer<'a> {
         let dir = dir.as_str();
         // the exported file and its sidecars
         let group = |main: &str| std::iter::once(main.to_string()).chain(e.sidecars.iter().map(|(x, _)| sidecar_path(main, x))).collect::<Vec<_>>();
-        let path = match self.to.exact.as_deref().filter(|_| self.single) {
-            Some(p) => Ok(p.to_string()),
-            None => {
-                let path = join_path(dir, &e.file_name);
-                let taken = &self.taken;
-                let busy = |main: &str| group(main).iter().any(|p| taken.contains(p) || exists(p));
-                if !busy(&path) {
-                    Ok(path)
-                } else {
-                    match o.conflict {
-                        Conflict::Overwrite => Ok(path),
-                        Conflict::Skip => {
-                            self.out.push(json!({"skipped": path}));
-                            return Ok(());
-                        }
-                        Conflict::Unique => {
-                            let (stem, ext) = e.file_name.rsplit_once('.').map_or((e.file_name.as_str(), None), |(a, b)| (a, Some(b)));
-                            let name = |n: usize| join_path(dir, &ext.map_or(format!("{stem}-{n}"), |x| format!("{stem}-{n}.{x}")));
-                            (2..1_000_000).map(name).find(|p| !busy(p)).ok_or_else(|| format!("{path}: no free file name"))
-                        }
-                    }
-                }
+        let exact = self.to.exact.as_ref().filter(|_| self.single).cloned();
+        let use_exact = exact.is_some();
+        let base = exact.unwrap_or_else(|| join_path(dir, &e.file_name));
+        let directory = self.directory_key(&base);
+        let overwrite = o.conflict == Conflict::Overwrite;
+        let conflict = |main: &str, check_disk: bool| {
+            group(main).into_iter().find(|p| self.taken.contains(&target_key(&directory, p, overwrite)) || (check_disk && exists(p)))
+        };
+        let blocked = if use_exact { None } else { conflict(&base, !overwrite) };
+        let mut suffix = None;
+        let path = if let Some(blocked) = blocked {
+            if o.conflict == Conflict::Skip {
+                self.out.push(json!({"skipped": base, "conflictPath": blocked}));
+                return Ok(());
             }
+            // Overwrite can replace a pre-existing file at its requested path. An output of this
+            // run gets the same new-name treatment as Unique, including existing numbered files.
+            let (stem, ext) = e.file_name.rsplit_once('.').map_or((e.file_name.as_str(), None), |(a, b)| (a, Some(b)));
+            let key = target_key(&directory, &base, overwrite);
+            let start = self.next_suffix.get(&key).copied().unwrap_or(2);
+            (start..1_000_000)
+                .find_map(|n| {
+                    let name = match ext {
+                        Some(ext) => format!("{stem}-{n}.{ext}"),
+                        None => format!("{stem}-{n}"),
+                    };
+                    let path = join_path(dir, &name);
+                    conflict(&path, true).is_none().then_some((n, path))
+                })
+                .map(|(n, path)| {
+                    suffix = Some((key, n + 1));
+                    path
+                })
+                .ok_or_else(|| format!("{base}: no free file name"))
+        } else {
+            Ok(base)
         };
         let file = path.clone().unwrap_or_else(|_| name.clone());
         let write = &mut *self.write;
+        let mut written_paths = Vec::new();
         let written = path.and_then(|path| {
             let files = group(&path);
             // never over an original, whatever the conflict policy or the exact path said
@@ -255,16 +309,25 @@ impl<'a> Placer<'a> {
                 guard.check(std::path::Path::new(f))?;
             }
             write(&path, &e.bytes)?;
-            let mut sidecars = Vec::new();
+            written_paths.push(path.clone());
             for ((_, bytes), sc) in e.sidecars.iter().zip(files.iter().skip(1)) {
                 write(sc, bytes)?;
-                sidecars.push(sc.clone());
+                written_paths.push(sc.clone());
             }
-            Ok((path, files, sidecars))
+            Ok(path)
         });
+        // If a sidecar failed, reserve the image and any sidecars already written so a later
+        // photo still cannot replace them.
+        if let Some(first) = written_paths.first() {
+            let directory = self.directory_key(first);
+            self.taken.extend(written_paths.iter().map(|p| target_key(&directory, p, overwrite)));
+            if let Some((key, next)) = suffix {
+                self.next_suffix.insert(key, next);
+            }
+        }
         match written {
-            Ok((path, files, sidecars)) => {
-                self.taken.extend(files);
+            Ok(path) => {
+                let sidecars = written_paths.get(1..).unwrap_or_default();
                 let mut entry = json!({"path": path, "width": e.width, "height": e.height, "bytes": e.bytes.len(), "sidecars": sidecars});
                 if let Some(why) = &e.gpu_fallback {
                     entry["gpuFallback"] = json!(why);
@@ -272,7 +335,13 @@ impl<'a> Placer<'a> {
                 self.out.push(entry);
             }
             Err(err) if self.stop_on_error => return Err(err),
-            Err(err) => self.out.push(json!({"photo": photo.0, "file": file, "error": err})),
+            Err(err) => {
+                let mut entry = json!({"photo": photo.0, "file": file, "error": err});
+                if !written_paths.is_empty() {
+                    entry["partialPaths"] = json!(written_paths);
+                }
+                self.out.push(entry);
+            }
         }
         Ok(())
     }

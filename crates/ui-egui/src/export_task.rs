@@ -16,6 +16,7 @@ use lightcraft_engine::export::{AfterExport, Destination, ExportOptions, Prepare
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
+use crate::state::Dialog;
 
 pub struct ExportTask {
     pub total: usize,
@@ -27,6 +28,29 @@ pub struct ExportTask {
     rx: Receiver<Result<(Vec<Value>, Option<Value>, bool), String>>,
     /// The export's row in the activity stack (`activity.cancel` sets `cancel`).
     guard: TaskGuard,
+    /// Original files as selected when this photo export started. PDFs have a separate result.
+    photos: Option<Vec<RequestedPhoto>>,
+}
+
+pub(crate) struct RequestedPhoto {
+    id: u64,
+    name: Option<String>,
+    source: Option<String>,
+}
+
+pub(crate) fn requested_photos(session: &lightcraft_engine::Session, ids: impl Iterator<Item = lightcraft_catalog::PhotoId>) -> Vec<RequestedPhoto> {
+    ids.map(|id| {
+        let photo = session.catalog.photo(id);
+        RequestedPhoto {
+            id: id.0,
+            name: photo.map(|p| p.file_name.clone()),
+            source: photo.and_then(|p| match &p.source {
+                lightcraft_catalog::Source::File { path } => Some(path.clone()),
+                lightcraft_catalog::Source::Demo { .. } => None,
+            }),
+        }
+    })
+    .collect()
 }
 
 impl ExportTask {
@@ -45,6 +69,7 @@ pub fn start(app: &mut LightcraftApp, items: Vec<PreparedExport>, opts: ExportOp
     }
     let write = app.services.write_shared.clone().ok_or("no background writer")?;
     let total = items.len();
+    let photos = Some(requested_photos(&app.session, items.iter().map(|item| item.photo)));
     let progress = Arc::new(Mutex::new((0, String::new())));
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = channel();
@@ -81,7 +106,7 @@ pub fn start(app: &mut LightcraftApp, items: Vec<PreparedExport>, opts: ExportOp
     std::thread::Builder::new().name("export".into()).spawn(work).map_err(|e| e.to_string())?;
     #[cfg(target_arch = "wasm32")]
     work();
-    app.export = Some(ExportTask { total, progress, cancel, rx, guard });
+    app.export = Some(ExportTask { total, progress, cancel, rx, guard, photos });
     Ok(json!({"background": true, "total": total}))
 }
 
@@ -128,7 +153,7 @@ pub fn start_contact_sheet(app: &mut LightcraftApp, params: &Value) -> Result<Va
     work();
     let row = app.session.activity.start("export", "Exporting contact sheet", Cancel::Flag(cancel.clone()));
     row.progress(0, total as u64);
-    app.export = Some(ExportTask { total, progress, cancel, rx, guard: row });
+    app.export = Some(ExportTask { total, progress, cancel, rx, guard: row, photos: None });
     Ok(json!({"background": true, "total": total}))
 }
 
@@ -181,7 +206,7 @@ pub fn start_print(app: &mut LightcraftApp, params: &Value) -> Result<Value, Str
     work();
     let row = app.session.activity.start("export", "Printing to PDF", Cancel::Flag(cancel.clone()));
     row.progress(0, total as u64);
-    app.export = Some(ExportTask { total, progress, cancel, rx, guard: row });
+    app.export = Some(ExportTask { total, progress, cancel, rx, guard: row, photos: None });
     Ok(json!({"background": true, "total": total}))
 }
 
@@ -261,28 +286,136 @@ fn export_summary(files: &[Value], photos: Option<&Value>, total: usize, cancell
     m
 }
 
+/// Attach the original identities and reasons to the automation result, and keep an incomplete
+/// export open until it is dismissed. Batch results are ordered, and cancellation leaves a prefix.
+pub(crate) fn record_photo_report(app: &mut LightcraftApp, photos: &[RequestedPhoto], result: &mut Value) -> Option<String> {
+    let files = result.get("files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let cancelled = result["cancelled"] == true;
+    let interrupted = result["error"].as_str();
+    let (mut written, mut skipped, mut failed, mut unattempted, mut unconfirmed) = (0, 0, 0, 0, 0);
+    let mut issues = Vec::new();
+    let mut details = Vec::new();
+    for (index, photo) in photos.iter().enumerate() {
+        let file = files.get(index);
+        let partial_paths = file.and_then(|f| f["partialPaths"].as_array());
+        let (status, reason, destination) = match file {
+            Some(f) if f["path"].is_string() => {
+                written += 1;
+                continue;
+            }
+            Some(f) if f["skipped"].is_string() => {
+                skipped += 1;
+                let path = f["conflictPath"].as_str().or_else(|| f["skipped"].as_str()).unwrap_or_default();
+                ("skipped", crate::i18n::tr_format!("Skipped because the destination already exists ({path})", path = path), Some(path))
+            }
+            Some(f) if f["error"].is_string() => {
+                failed += 1;
+                ("failed", f["error"].as_str().unwrap_or_default().to_string(), f["file"].as_str())
+            }
+            None if cancelled && interrupted.is_none() => {
+                unattempted += 1;
+                ("unattempted", crate::i18n::tr("Not exported because the batch was cancelled").to_string(), None)
+            }
+            _ => {
+                unconfirmed += 1;
+                ("unconfirmed", interrupted.unwrap_or_else(|| crate::i18n::tr("No export result was received")).to_string(), None)
+            }
+        };
+        let id = photo.id;
+        let photo_id = crate::i18n::tr_format!("Photo {id}", id = id);
+        let mut detail = format!("{} — {reason}", photo.name.as_deref().unwrap_or(&photo_id));
+        detail.push_str(&match photo.source.as_deref() {
+            Some(path) => format!(" · {path} ({photo_id})"),
+            None => format!(" · {photo_id}"),
+        });
+        if let Some(paths) = partial_paths {
+            let paths = paths.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+            detail.push_str(&crate::i18n::tr_format!(" · Written before the error ({paths})", paths = paths));
+        }
+        details.push(detail.replace(['\r', '\n'], " "));
+        let mut issue = json!({"photo": id, "name": photo.name, "source": photo.source, "status": status, "reason": reason});
+        if let Some(destination) = destination {
+            issue["destination"] = json!(destination);
+        }
+        if let Some(paths) = partial_paths {
+            issue["partialPaths"] = json!(paths);
+        }
+        issues.push(issue);
+    }
+    let selected = photos.len();
+    result["counts"] = json!({
+        "selected": selected, "written": written, "skipped": skipped, "failed": failed,
+        "unattempted": unattempted, "unconfirmed": unconfirmed
+    });
+    result["issues"] = json!(issues);
+    if details.is_empty() {
+        return None;
+    }
+    let mut summary = if unconfirmed > 0 {
+        crate::i18n::tr_format!("Confirmed {written} of {selected} photos exported", written = written, selected = selected)
+    } else {
+        crate::i18n::tr_format!("Exported {written} of {selected} photo{}", crate::i18n::plural_s(selected), written = written, selected = selected)
+    };
+    if failed > 0 {
+        summary.push_str(&crate::i18n::tr_format!(" · {failed} failed", failed = failed));
+    }
+    if skipped > 0 {
+        summary.push_str(&crate::i18n::tr_format!(" · {skipped} skipped", skipped = skipped));
+    }
+    if unattempted > 0 {
+        summary.push_str(&crate::i18n::tr_format!(" · {unattempted} not written (cancelled)", unattempted = unattempted));
+    }
+    if unconfirmed > 0 {
+        summary.push_str(&crate::i18n::tr_format!(" · {unconfirmed} unconfirmed", unconfirmed = unconfirmed));
+    }
+    app.export_reports.push_back(Dialog::ExportReport { summary: summary.clone(), details: details.into() });
+    Some(summary)
+}
+
 /// Per frame: keep the activity row up to date; when the batch finishes, report it.
 pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
+    poll_active(app, ctx);
+    if app.ui.dialog.is_none()
+        && let Some(report) = app.export_reports.pop_front()
+    {
+        app.ui.dialog = Some(report);
+        ctx.request_repaint();
+    }
+}
+
+fn poll_active(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(task) = &app.export else { return };
     match task.rx.try_recv() {
         Ok(r) => {
             let cancelled = matches!(&r, Ok((_, _, true)));
             let total = task.total;
-            app.export = None;
+            let requested = app.export.take().and_then(|task| task.photos);
             // Photos refused (permission, not installed…): leave the way out on screen longer
             let photos_failed = matches!(&r, Ok((_, Some(p), _)) if p.get("error").is_some());
-            let msg = match r {
+            let (mut message, result) = match r {
                 Ok((files, photos, _)) => {
                     let m = export_summary(&files, photos.as_ref(), total, cancelled);
-                    app.last_export_result = Some(json!({"files": files, "cancelled": cancelled, "applePhotos": photos}));
-                    m
+                    (m, Some(json!({"files": files, "cancelled": cancelled, "applePhotos": photos})))
                 }
-                Err(e) => e,
+                Err(e) if requested.is_some() => (e.clone(), Some(json!({"files": [], "cancelled": false, "error": e}))),
+                Err(e) => (e, None),
             };
+            if let Some(mut result) = result {
+                if let Some(photos) = requested
+                    && let Some(summary) = record_photo_report(app, &photos, &mut result)
+                {
+                    message = summary;
+                    if let Some(photos) = result.get("applePhotos").filter(|photos| !photos.is_null()) {
+                        message.push_str(" · ");
+                        message.push_str(&apple_photos_note(photos));
+                    }
+                }
+                app.last_export_result = Some(result);
+            }
             if photos_failed {
-                app.toast_for(ctx, msg, 15.0);
+                app.toast_for(ctx, message, 15.0);
             } else {
-                app.toast(ctx, msg);
+                app.toast(ctx, message);
             }
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -291,8 +424,14 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
             task.guard.detail(&current);
         }
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            app.export = None;
-            app.toast(ctx, crate::i18n::tr("Export stopped unexpectedly"));
+            let message = crate::i18n::tr("Export stopped unexpectedly");
+            let requested = app.export.take().and_then(|task| task.photos);
+            if let Some(photos) = requested {
+                let mut result = json!({"files": [], "cancelled": false, "error": message});
+                record_photo_report(app, &photos, &mut result);
+                app.last_export_result = Some(result);
+            }
+            app.toast(ctx, message);
         }
     }
 }
@@ -303,6 +442,40 @@ mod contact_sheet_tests {
     use crate::pick::{PickKind, PickRequest};
     use crate::state::Dialog;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn photo_report_keeps_every_missing_original_and_waits_for_the_open_dialog() {
+        let session = lightcraft_engine::Session::with_demo();
+        let mut app = LightcraftApp::new(session, crate::Services::default());
+        let ctx = egui::Context::default();
+        app.ui.dialog = Some(Dialog::About);
+        let originals = (1..=4)
+            .map(|id| RequestedPhoto { id, name: Some("DSCF0001.RAF".into()), source: Some(format!("/card-{id}/DSCF0001.RAF")) })
+            .collect::<Vec<_>>();
+        let mut result = json!({"cancelled": true, "files": [
+            {"path": "/output/first.jpg"},
+            {"file": "/output/second.jpg", "error": "the sidecar could not be written", "partialPaths": ["/output/second.jpg"]},
+            {"skipped": "/output/third.jpg", "conflictPath": "/output/third.xmp"}
+        ]});
+        record_photo_report(&mut app, &originals, &mut result);
+        assert_eq!(result["counts"], json!({"selected": 4, "written": 1, "failed": 1, "skipped": 1, "unattempted": 1, "unconfirmed": 0}));
+        let issues = result["issues"].as_array().unwrap();
+        assert_eq!(issues.iter().map(|issue| issue["status"].as_str().unwrap()).collect::<Vec<_>>(), ["failed", "skipped", "unattempted"]);
+        assert_eq!(issues[1]["destination"], "/output/third.xmp");
+        assert_eq!(issues[2]["source"], "/card-4/DSCF0001.RAF");
+        poll(&mut app, &ctx);
+        assert!(matches!(app.ui.dialog, Some(Dialog::About)), "the open dialog keeps input");
+        app.ui.dialog = None;
+        poll(&mut app, &ctx);
+        let Some(Dialog::ExportReport { summary, details }) = app.ui.dialog.as_ref() else { panic!("expected the export report") };
+        assert!(summary.contains("1 of 4"));
+        assert_eq!(details.len(), 3);
+        assert!(details[0].contains("/card-2/DSCF0001.RAF"));
+        assert!(details[0].contains("/output/second.jpg"), "the partial output is named");
+        assert!(details[2].contains("/card-4/DSCF0001.RAF"));
+        poll(&mut app, &ctx);
+        assert!(matches!(app.ui.dialog, Some(Dialog::ExportReport { .. })), "the report stays open until dismissed");
+    }
 
     #[test]
     fn contact_sheet_menu_dialog_picker_and_background_export() {

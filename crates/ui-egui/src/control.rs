@@ -572,6 +572,9 @@ pub fn default_export_dir() -> String {
 /// (exact output file, single photo), `ids` (default: the selection, else the active photo).
 pub fn export_active(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
     use lightcraft_engine::export::{Destination, ExportOptions, export_batch};
+    if app.export.is_some() {
+        return Err(crate::i18n::tr("An export is already running").into());
+    }
     let p = &app.session.export_params(p)?;
     // the format follows `path` (JPEG when it names none), and `bitDepth` is checked against it
     let opts = ExportOptions::from_params(p).map_err(|e| e.to_string())?;
@@ -617,19 +620,32 @@ pub fn export_active(app: &mut LightcraftApp, p: &Value) -> Result<Value, String
     let to = Destination { dir: dir.clone(), exact };
     // Add to Apple Photos: refused here, before anything is written, when it can't be done
     let after = app.session.after_export(&opts)?;
-    let background = p.get("background").and_then(Value::as_bool).unwrap_or(false) && app.services.write_shared.is_some();
-    let out = if background {
-        let items = lightcraft_engine::export::prepare_batch(&mut app.session, &ids, &opts)?;
+    let report = p.get("background").and_then(Value::as_bool).unwrap_or(false);
+    let out = if report && app.services.write_shared.is_some() {
+        let items = lightcraft_engine::export::prepare_batch_for_report(&mut app.session, &ids, &opts)?;
         crate::export_task::start(app, items, opts, to, after)?
     } else {
         let w = app.services.write.as_mut().ok_or("no writer")?;
-        let files = export_batch(&mut app.session, &ids, &opts, &to, &mut |path, bytes| w(path, bytes), &|path| std::path::Path::new(path).exists())?;
+        let mut write = |path: &str, bytes: &[u8]| w(path, bytes);
+        let exists = |path: &str| std::path::Path::new(path).exists();
+        let files = if report {
+            let items = lightcraft_engine::export::prepare_batch_for_report(&mut app.session, &ids, &opts)?;
+            lightcraft_engine::export::run_batch(items, &opts, &to, &mut write, &exists, false, &mut |_, _| true)?
+        } else {
+            export_batch(&mut app.session, &ids, &opts, &to, &mut write, &exists)?
+        };
         let mut out = json!({"files": files});
         // Photos may take minutes (and waits for the permission prompt): in the desktop app on a
         // worker, never on this (UI) thread; the app announces the outcome and
         // `export.photosImports` reports it. A window-less run (snapshot scripts) waits.
         if let Some(photos) = after.finish(&app.session, &files) {
             out["applePhotos"] = photos;
+        }
+        if report {
+            let photos = crate::export_task::requested_photos(&app.session, ids.iter().copied());
+            out["cancelled"] = json!(false);
+            crate::export_task::record_photo_report(app, &photos, &mut out);
+            app.last_export_result = Some(out.clone());
         }
         out
     };
