@@ -15,6 +15,10 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
         Some(repo) => repo,
         None => craft_update::suite::LIGHTCRAFT.repo,
     },
+    developer: match option_env!("LIGHTCRAFT_UPDATE_DEVELOPER") {
+        Some(developer) => developer,
+        None => craft_update::suite::LIGHTCRAFT.developer,
+    },
     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.lightcraft.png")),
     accent: Some([0xf2, 0xa5, 0x16]),
     ..craft_update::suite::LIGHTCRAFT

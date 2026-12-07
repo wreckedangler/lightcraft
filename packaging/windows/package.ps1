@@ -174,9 +174,16 @@ Remove-Item -Recurse -Force $Portable -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Portable | Out-Null
 Copy-Item (Join-Path $Stage '*.exe') $Portable
 Copy-Item (Join-Path $Stage 'FONT-LICENCES.txt') $Portable
-foreach ($f in 'README.md', 'LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE') {
+$Readme = if ($env:LIGHTCRAFT_PACKAGE_README) { $env:LIGHTCRAFT_PACKAGE_README } else { Join-Path $Root 'README.md' }
+if ($env:LIGHTCRAFT_PACKAGE_README -or (Test-Path -LiteralPath $Readme)) {
+  Copy-Item -LiteralPath $Readme -Destination (Join-Path $Portable 'README.md')
+}
+foreach ($f in 'LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE') {
   $p = Join-Path $Root $f
   if (Test-Path $p) { Copy-Item $p $Portable }
+}
+if ($env:LIGHTCRAFT_BUILD_SHA -cmatch '^[a-f0-9]{40}$') {
+  Set-Content -LiteralPath (Join-Path $Portable 'BUILD-COMMIT.txt') -Value $env:LIGHTCRAFT_BUILD_SHA -Encoding ascii
 }
 # Builds made with CRAFT_FONTS_DIR (storytold/craft-fonts) embed its fonts: ship their OFL licences.
 if ($env:CRAFT_FONTS_DIR) {

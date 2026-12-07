@@ -1,5 +1,14 @@
 # What's new in LightCraft
 
+## 0.22.1
+
+### Getting started with the fork
+
+- The toolbar gives Photos, Edit, and Albums a permanent place and shows the way back to All Photos.
+- The import review shows how many photos are selected and explains whether the originals stay in place, are copied, or are moved.
+- The export dialog starts with the destination folder. The last report shows which photos were written, which were missed, and why.
+- The Windows and macOS packages check for stable releases in the fork on GitHub.
+
 ## 2026-10-29
 
 ### Select by a single star rating

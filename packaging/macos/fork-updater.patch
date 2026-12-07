@@ -1,0 +1,43 @@
+--- a/crates/update/src/self_update.rs
++++ b/crates/update/src/self_update.rs
+@@ -223,7 +223,20 @@
+ /// installs nothing for an unsigned copy, so only a signed one is offered the update; [`DEV_VAR`]
+ /// still offers it, to try the self-update.
+ fn can_self_update_at(app: &App, exe: &Path, opted_in: bool) -> bool {
++    #[cfg(target_os = "macos")]
++    if macos_update_team(app).is_none() {
++        return false;
++    }
+     current_at(app, exe, opted_in).is_some() && (opted_in || is_signed(exe))
++}
++
++#[cfg(target_os = "macos")]
++fn macos_update_team(app: &App) -> Option<&'static str> {
++    if app.repo != "wreckedangler/lightcraft" {
++        return Some(install::macos::TEAM_ID);
++    }
++    let team = option_env!("LIGHTCRAFT_FORK_MACOS_TEAM_ID")?;
++    (team.len() == 10 && team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())).then_some(team)
+ }
+
+ /// Whether `exe` carries a valid Authenticode signature.
+@@ -857,6 +870,8 @@
+     crate::install::bind_artifact_version(app, release, &asset)?;
+     crate::install::check_download_link(app, release, &asset)?;
+     // Nothing is downloaded for a copy that can't install it.
++    #[cfg(target_os = "macos")]
++    let team = macos_update_team(app).ok_or("this build has no trusted Apple Developer ID team for updates")?;
+     #[cfg(windows)]
+     windows_precheck(app, install, paths)?;
+     let mut job = Job { http, paths, stop, phase, install_locations: &Default::default(), replace: false };
+@@ -888,8 +903,8 @@
+                     installation: None,
+                 };
+                 let wait = install::macos::CheckTurn { stop, phase: &mut *phase };
+-                let placed =
+-                    install::macos::install_dmg(app, &file, Some(&existing), None, false, paths, &install::macos::Expect::self_update(release), wait);
++                let expect = install::macos::Expect { team: Some(team), ..install::macos::Expect::self_update(release) };
++                let placed = install::macos::install_dmg(app, &file, Some(&existing), None, false, paths, &expect, wait);
+                 after_install(paths, &file, recorded, &placed);
+                 let placed = placed?;
+                 Ok(relaunch_after_exit(app, pid, &[Path::new("/usr/bin/open").as_os_str(), placed.as_os_str()]))

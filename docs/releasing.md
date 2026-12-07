@@ -24,6 +24,37 @@ For a downstream desktop build, set `LIGHTCRAFT_UPDATE_REPOSITORY` to its GitHub
 at build time. LightCraft checks that repository's stable releases. Platform signing requirements
 still apply.
 
+## Releases from wreckedangler/lightcraft
+
+[Fork packages](https://github.com/wreckedangler/lightcraft/actions/workflows/fork-packages.yml)
+builds a Universal macOS DMG for Apple Silicon and Intel and a Windows x64 ZIP. A push to
+`fork-packages` or a manual run creates test artifacts. Pushing a version tag matching the workspace
+version, such as `v0.22.1`, creates a draft Release with the tested artifacts and `SHA256SUMS.txt`.
+The draft is a prerelease when either platform lacks verified signing or the version is a
+prerelease. A maintainer reviews the draft and publishes it when ready. The update check finds
+published stable releases newer than the installed version.
+
+Set these in the fork under Settings → Secrets and variables → Actions before building a signed tag:
+
+- For macOS, set the repository variable `FORK_APPLE_TEAM_ID` to the Apple Developer Team ID.
+  Add the repository secrets `FORK_APPLE_CERTIFICATE`, `FORK_APPLE_CERTIFICATE_PASSWORD`,
+  `FORK_APPLE_ID`, and `FORK_APPLE_PASSWORD`. Use a Developer ID Application certificate and
+  an app-specific password for notarization. `FORK_APPLE_KEYCHAIN_PASSWORD` is optional.
+- For Windows, add the repository secrets `FORK_WINDOWS_CERTIFICATE` and
+  `FORK_WINDOWS_CERTIFICATE_PASSWORD`, or the full Azure signing set named in the workflow.
+  The updater validates Authenticode and requires the same publisher in the installed app and update.
+
+The macOS workflow applies a small, tracked patch to the locked `craft-update` source in a temporary
+Cargo directory. It uses the fork's configured Developer Team ID for bundle verification. Review
+the patch when changing the pinned `craft-libs` revision.
+
+On macOS, the first signed distribution is installed by dragging the app from the DMG to an
+Applications folder the user can update. On Windows, replace an existing unsigned fork installation
+once with the signed ZIP. Later, the desktop apps can check automatically at startup and install
+updates after confirmation. Keep the Windows files in their existing application folder when
+upgrading a standalone installation. A test build without Apple notarization or Authenticode
+signing is for manual testing.
+
 ## Builds and artifacts
 
 Release jobs build macOS universal, Windows x86/x64/ARM64, Linux x86_64/aarch64/riscv64, FreeBSD x86_64,

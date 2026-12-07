@@ -50,7 +50,12 @@ warn() {
 # (Inter's OFL always; the craft-fonts OFLs when building with CRAFT_FONTS_DIR).
 copy_docs() {
   local dest="$1" f
-  for f in README.md LICENSE LICENSE-MIT LICENSE-APACHE COPYRIGHT NOTICE; do
+  if [[ -n "${LIGHTCRAFT_PACKAGE_README:-}" ]]; then
+    cp "$LIGHTCRAFT_PACKAGE_README" "$dest/README.md" || return $?
+  elif [[ -f "$ROOT/README.md" ]]; then
+    cp "$ROOT/README.md" "$dest/README.md" || return $?
+  fi
+  for f in LICENSE LICENSE-MIT LICENSE-APACHE COPYRIGHT NOTICE; do
     if [[ -f "$ROOT/$f" ]]; then cp "$ROOT/$f" "$dest/"; fi
   done
   copy_font_licences "$dest"
