@@ -13,6 +13,7 @@ use crate::tools::tool;
 use crate::{Backend, ProgressHook, ToolResult, base64_encode, encode_image};
 
 mod delivery;
+mod style;
 #[cfg(test)]
 mod tests;
 
@@ -21,11 +22,14 @@ const MAX_REPORT_PAGE: usize = 100;
 const MAX_SHEET_PHOTOS: usize = 12;
 
 pub(crate) const INSTRUCTIONS: &str = concat!(
-    "Process complete shoots in this order: shoot_import, shoot_assess, visual selection with shoot_report ",
-    "and shoot_preview, shoot_presets (or shoot_import_preset), shoot_develop, visual check of the developed output, then shoot_export. ",
-    "Assess suggestions are technical. Review burst alternatives, expressions, gesture, distractions, coverage and composition in previews. ",
-    "Pass additions and exclusions to refine the suggestions or pass explicit ids. Keep originals and existing edits. ",
-    "Favor conservative crops and use an uncropped single-image preview for crop coordinates. ",
+    "If the user requests a style, translate their words into a free shoot_style brief: what to look for in the selection, ",
+    "which edits produce that look, and how to compose crops. Check the supported style controls and supply numeric values ",
+    "for the intended look. Leave per-photo exposure and white balance to the technical corrections unless the brief calls for otherwise. ",
+    "Import and assess the shoot. Technical suggestions are independent of style; visually compare burst alternatives, expression, ",
+    "gesture, context and composition in previews. Select the strongest set for the brief using shoot_select, then use ",
+    "shoot_develop with selection=curated. Use the requested preset if supplied. You can develop a few representative frames, ",
+    "inspect them and undo that trial before applying the final look to the whole selection. Keep existing edits by default. ",
+    "Use an uncropped single-image preview to choose per-photo crop coordinates. Inspect the developed output, then shoot_export. ",
     "Read counts and failure details after each batch and tell the user what was left out and why. ",
     "Confirm how many keepers were actually written. A preview sent to the MCP client is visible to its model. ",
     "All file paths are scoped to the configured folders.",
@@ -36,7 +40,7 @@ pub(crate) fn definitions() -> Vec<Value> {
     let ids = json!({"type":"array","items":id,"minItems":1,"maxItems":MAX_PHOTOS,"uniqueItems":true});
     let path = json!({"type":"string","minLength":1});
     let toggle = json!({"type":"boolean"});
-    vec![
+    let mut tools = vec![
         tool(
             "shoot_import",
             "Import shoot",
@@ -55,7 +59,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             "shoot_report",
             "Read batch details",
             "Read one page of the latest batch. For assessment you can filter by recommendation or by burst group. Export rows contain each path or failure reason.",
-            json!({"stage":{"type":"string","enum":["import","assess","develop","export"]},
+            json!({"stage":{"type":"string","enum":["import","assess","select","develop","export"]},
                 "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":MAX_REPORT_PAGE},
                 "status":{"type":"string"},"group":{"type":"integer","minimum":1}}),
             &["stage"],
@@ -85,8 +89,8 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool(
             "shoot_develop",
             "Develop the selected photos",
-            "Apply a named preset and technical corrections as one undoable catalog edit. Supply ids or selection=suggested with optional includeIds/excludeIds. Manual edits are protected unless includeEdited is explicitly true. Crops use normalized [left,top,right,bottom] within the oriented full image. An explicit crop takes precedence over auto leveling.",
-            json!({"ids":ids,"selection":{"type":"string","enum":["suggested"]},"includeIds":ids,"excludeIds":ids,"preset":{"type":"string","minLength":1},
+            "Apply a named preset, technical corrections and the active style's numeric adjustments as one undoable catalog edit. Supply ids, selection=curated for your exact visual selection, or selection=suggested for the technical suggestions. Manual edits are protected unless includeEdited is explicitly true. Crops use normalized [left,top,right,bottom] within the oriented full image. An explicit crop takes precedence over auto leveling.",
+            json!({"ids":ids,"selection":{"type":"string","enum":["suggested","curated"]},"includeIds":ids,"excludeIds":ids,"preset":{"type":"string","minLength":1},
                 "autoTone":toggle,"autoWhiteBalance":toggle,"lensCorrections":toggle,"autoCrop":toggle,"includeEdited":toggle,
                 "crops":{"type":"array","maxItems":MAX_PHOTOS,"items":{"type":"object","properties":{"id":id,"rect":{"type":"array",
                     "items":{"type":"number","minimum":0,"maximum":1},"minItems":4,"maxItems":4}},"required":["id","rect"],"additionalProperties":false}}}),
@@ -107,13 +111,16 @@ pub(crate) fn definitions() -> Vec<Value> {
                 "format":{"type":"string","enum":["jpeg","tiff","png"]},"quality":{"type":"integer","minimum":1,"maximum":100}}),
             &[],
         ),
-    ]
+    ];
+    tools.extend(style::definitions(&ids));
+    tools
 }
 
 #[derive(Default)]
 struct LastBatch {
     rows: Vec<Value>,
     selection: Vec<u64>,
+    context: Option<Value>,
 }
 
 /// A persistent catalog and a deliberately small tool surface for one shoot.
@@ -123,6 +130,7 @@ pub struct Shooting {
     session: Session,
     progress: Option<ProgressHook>,
     batches: BTreeMap<&'static str, LastBatch>,
+    style: Option<Value>,
     can_undo_develop: bool,
 }
 
@@ -142,7 +150,7 @@ impl Shooting {
         for warning in session.take_library_warnings() {
             log::warn!("shooting library: {warning}");
         }
-        Ok(Self { scope, library, session, progress: None, batches: BTreeMap::new(), can_undo_develop: false })
+        Ok(Self { scope, library, session, progress: None, batches: BTreeMap::new(), style: None, can_undo_develop: false })
     }
 
     fn execute(&mut self, id: &str, params: &Value) -> Result<Value, String> {
@@ -220,11 +228,12 @@ impl Shooting {
             report.push(row);
         }
         self.batches.remove("assess");
+        self.batches.remove("select");
         self.batches.remove("develop");
         let counts = count_rows(&report, "status");
         let exceptions: Vec<_> = report.iter().filter(|r| !matches!(r["status"].as_str(), Some("imported" | "existing"))).take(8).collect();
         let result = json!({"stage":"import","total":report.len(),"available":selection.len(),"counts":counts,"exceptions":exceptions});
-        self.batches.insert("import", LastBatch { rows: report, selection });
+        self.batches.insert("import", LastBatch { rows: report, selection, ..LastBatch::default() });
         Ok(result)
     }
 
@@ -255,12 +264,16 @@ impl Shooting {
         let summary = json!({"stage":"assess","total":ids.len(),"assessed":assessed,"suggested":selection.len(),"groups":groups,
             "failed":ids.len().saturating_sub(assessed+unattempted),"unattempted":unattempted,"cancelled":cancelled,"counts":counts});
         self.batches.remove("develop");
-        self.batches.insert("assess", LastBatch { rows: photos, selection });
+        self.batches.insert("assess", LastBatch { rows: photos, selection, ..LastBatch::default() });
         Ok(summary)
     }
 
     fn develop(&mut self, args: &Value) -> Result<Value, String> {
-        let ids = self.ids_for(args, "suggested", "assess")?;
+        let curated = args["selection"] == "curated";
+        if curated && (args.get("includeIds").is_some() || args.get("excludeIds").is_some()) {
+            return Err("update the curated selection with shoot_select before developing it, or use explicit ids".into());
+        }
+        let ids = self.ids_for(args, &[("suggested", "assess"), ("curated", "select")])?;
         let (valid, mut failed) = self.partition(&ids, "status", "failed");
         let mut options = args.clone();
         for key in ["selection", "includeIds", "excludeIds"] {
@@ -269,6 +282,10 @@ impl Shooting {
             }
         }
         options["ids"] = json!(valid);
+        if let Some(adjustments) = self.style.as_ref().and_then(|brief| brief.get("adjustments")) {
+            options["styleAdjustments"] = adjustments.clone();
+        }
+        let context = if curated { self.batches.get("select").and_then(|batch| batch.context.clone()) } else { self.style_context(None) };
         if options.get("autoCrop").is_none() {
             options["autoCrop"] = json!(true);
         }
@@ -303,9 +320,12 @@ impl Shooting {
             .filter_map(|r| r["id"].as_u64())
             .collect();
         let exceptions: Vec<_> = photos.iter().filter(|r| !matches!(r["status"].as_str(), Some("changed" | "unchanged"))).take(8).collect();
-        let result = json!({"stage":"develop","total":photos.len(),"readyToExport":selection.len(),"counts":counts,"exceptions":exceptions,
-            "preset":result["preset"],"cancelled":cancelled,"canUndo":self.can_undo_develop});
-        self.batches.insert("develop", LastBatch { rows: photos, selection });
+        let result = with_context(
+            json!({"stage":"develop","total":photos.len(),"readyToExport":selection.len(),"counts":counts,"exceptions":exceptions,
+            "preset":result["preset"],"cancelled":cancelled,"canUndo":self.can_undo_develop}),
+            context.as_ref(),
+        );
+        self.batches.insert("develop", LastBatch { rows: photos, selection, context });
         Ok(result)
     }
 
@@ -407,18 +427,27 @@ impl Shooting {
         };
         let total = batch.rows.iter().filter(matches).count();
         let page: Vec<_> = batch.rows.iter().filter(matches).skip(offset).take(limit).collect();
-        Ok(json!({"stage":stage,"total":total,"offset":offset,"photos":page,"nextOffset":(offset+page.len()<total).then_some(offset+page.len())}))
+        Ok(with_context(
+            json!({"stage":stage,"total":total,"offset":offset,"photos":page,"nextOffset":(offset+page.len()<total).then_some(offset+page.len())}),
+            batch.context.as_ref(),
+        ))
     }
 
     fn selection(&self, stage: &str) -> Result<Vec<u64>, String> {
         self.batches.get(stage).map(|b| b.selection.clone()).ok_or_else(|| format!("run the {stage} stage first or supply explicit ids"))
     }
 
-    fn ids_for(&self, args: &Value, selection_name: &str, stage: &str) -> Result<Vec<u64>, String> {
+    fn ids_for(&self, args: &Value, modes: &[(&str, &str)]) -> Result<Vec<u64>, String> {
         let mut ids = match (args.get("ids"), args["selection"].as_str()) {
             (Some(ids), None) => parse_ids(ids, "ids")?,
-            (None, Some(name)) if name == selection_name => self.selection(stage)?,
-            _ => return Err(format!("pass either ids or selection={selection_name}")),
+            (None, Some(name)) => {
+                let (_, stage) = modes.iter().find(|(mode, _)| *mode == name).ok_or_else(|| format!("unknown selection {name}"))?;
+                self.selection(stage)?
+            }
+            _ => {
+                let choices = modes.iter().map(|(mode, _)| *mode).collect::<Vec<_>>().join(" or ");
+                return Err(format!("pass either ids or a selection ({choices})"));
+            }
         };
         if let Some(include) = args.get("includeIds") {
             let mut seen: BTreeSet<_> = ids.iter().copied().collect();
@@ -482,6 +511,8 @@ impl Backend for Shooting {
                 "shoot_import" => self.import(&args)?,
                 "shoot_assess" => self.assess(&args)?,
                 "shoot_report" => self.page(&args)?,
+                "shoot_style" => self.set_style(&args)?,
+                "shoot_select" => self.curate(&args)?,
                 "shoot_preview" => return self.preview(&args),
                 "shoot_presets" => self.presets(),
                 "shoot_import_preset" => self.import_preset(&args)?,
@@ -528,7 +559,11 @@ fn validate(schema: &Value, value: &Value, field: &str) -> Result<(), String> {
         }
         Some("string") => {
             let s = value.as_str().ok_or_else(invalid)?;
-            if s.len() < schema["minLength"].as_u64().unwrap_or(0) as usize || (schema["enum"].is_array() && !rows(schema, "enum").contains(value)) {
+            let n = s.chars().count() as u64;
+            if n < schema["minLength"].as_u64().unwrap_or(0)
+                || n > schema["maxLength"].as_u64().unwrap_or(u64::MAX)
+                || (schema["enum"].is_array() && !rows(schema, "enum").contains(value))
+            {
                 return Err(format!("invalid value for {field}"));
             }
         }
@@ -536,6 +571,13 @@ fn validate(schema: &Value, value: &Value, field: &str) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+fn with_context(mut result: Value, context: Option<&Value>) -> Value {
+    if let (Some(result), Some(context)) = (result.as_object_mut(), context.and_then(Value::as_object)) {
+        result.extend(context.clone());
+    }
+    result
 }
 
 fn parse_ids(value: &Value, field: &str) -> Result<Vec<u64>, String> {

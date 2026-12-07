@@ -5,7 +5,7 @@ use lightcraft_engine::catalog::{PhotoId, Source, safe_file};
 use lightcraft_engine::export::{self, Conflict, Destination, ExportFormat, ExportOptions};
 use serde_json::{Value, json};
 
-use super::{LastBatch, Shooting, advance, count_rows};
+use super::{LastBatch, Shooting, advance, count_rows, with_context};
 
 /// Checkpoint regularly without making the export wait on writing a full JSON manifest after
 /// every image. The initial manifest accounts for every ID even if the process is terminated.
@@ -13,7 +13,8 @@ const CHECKPOINT_PHOTOS: usize = 48;
 
 impl Shooting {
     pub(super) fn export(&mut self, args: &Value) -> Result<Value, String> {
-        let ids = self.ids_for(args, "developed", "develop")?;
+        let ids = self.ids_for(args, &[("developed", "develop")])?;
+        let context = if args["selection"] == "developed" { self.batches.get("develop").and_then(|batch| batch.context.clone()) } else { None };
         let dir = self.scope.write_dir(Path::new(args["dir"].as_str().unwrap_or("Export")))?;
         if dir.starts_with(&self.library) {
             return Err("exports need a folder outside the shooting catalog".into());
@@ -47,7 +48,8 @@ impl Shooting {
             .collect();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis();
         let mut names = (0..1000).map(|i| dir.join(format!("lightcraft-shoot-report-{now}-{}-{i}.json", std::process::id())));
-        let initial = report("running", &destination.dir, format, &photos);
+        let header = with_context(json!({"version":1,"directory":destination.dir,"format":format,"selected":n}), context.as_ref());
+        let initial = report("running", &header, &photos);
         let manifest =
             safe_file::write_new_unique(&mut names, &initial).map_err(|e| format!("could not create an export report in {}: {e}", dir.display()))?;
 
@@ -116,7 +118,7 @@ impl Shooting {
                     }
                 }
             }
-            if let Err(error) = save_report(&self.scope, &dir, &manifest, "running", &destination.dir, format, &photos) {
+            if let Err(error) = save_report(&self.scope, &dir, &manifest, "running", &header, &photos) {
                 checkpoint_error = Some(error);
                 break;
             }
@@ -142,33 +144,28 @@ impl Shooting {
         } else {
             "finished"
         };
-        let report_error = save_report(&self.scope, &dir, &manifest, state, &destination.dir, format, &photos).err().or(checkpoint_error);
+        let report_error = save_report(&self.scope, &dir, &manifest, state, &header, &photos).err().or(checkpoint_error);
         let counts = count_rows(&photos, "status");
         let written = counts.get("written").copied().unwrap_or(0);
         let missing: Vec<_> = photos.iter().filter(|r| r["status"] != "written").take(8).collect();
-        let result = json!({"stage":"export","state":state,"selected":n,"written":written,"missing":n-written,"counts":counts,
-            "reportPath":manifest,"reportError":report_error,"exceptions":missing});
-        self.batches.insert("export", LastBatch { rows: photos, selection: Vec::new() });
+        let result = with_context(
+            json!({"stage":"export","state":state,"selected":n,"written":written,"missing":n-written,"counts":counts,
+                "reportPath":manifest,"reportError":report_error,"exceptions":missing}),
+            context.as_ref(),
+        );
+        self.batches.insert("export", LastBatch { rows: photos, context, ..LastBatch::default() });
         Ok(result)
     }
 }
 
-fn save_report(
-    scope: &super::ShootingScope,
-    dir: &Path,
-    manifest: &Path,
-    state: &str,
-    destination: &str,
-    format: ExportFormat,
-    photos: &[Value],
-) -> Result<(), String> {
+fn save_report(scope: &super::ShootingScope, dir: &Path, manifest: &Path, state: &str, header: &Value, photos: &[Value]) -> Result<(), String> {
     if scope.write_dir(dir)? != dir {
         return Err("export report folder changed during the batch".into());
     }
-    safe_file::write_atomic(manifest, &report(state, destination, format, photos)).map_err(|e| format!("{}: {e}", manifest.display()))
+    safe_file::write_atomic(manifest, &report(state, header, photos)).map_err(|e| format!("{}: {e}", manifest.display()))
 }
 
-fn report(state: &str, dir: &str, format: ExportFormat, photos: &[Value]) -> Vec<u8> {
-    let value = json!({"version":1,"state":state,"directory":dir,"format":format,"selected":photos.len(),"counts":count_rows(photos, "status"),"photos":photos});
+fn report(state: &str, header: &Value, photos: &[Value]) -> Vec<u8> {
+    let value = with_context(json!({"state":state,"counts":count_rows(photos, "status"),"photos":photos}), Some(header));
     value.to_string().into_bytes()
 }

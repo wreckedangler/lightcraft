@@ -174,42 +174,72 @@ For large RAW batches in Codex, add `tool_timeout_sec = 7200` to the existing
 `[mcp_servers.lightcraft-shoot]` section in `config.toml` so a single batch call can run for up
 to two hours. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#other-configuration-options)
 
+Use `shoot_style` to set an optional creative brief with a name you choose. Its `selection`,
+`editing` and optional `crop` text guide the client's visual choices. Optional `adjustments`
+set exact slider values after technical corrections and the chosen preset. For example, pass
+these arguments to `shoot_style`.
+
+```json
+{
+  "brief": {
+    "name": "Quiet editorial",
+    "selection": "Mix scene-setting frames, portraits and details with natural gestures.",
+    "editing": "Keep skin tones natural and use restrained color.",
+    "crop": "Leave space around hands and keep room in the direction of movement.",
+    "adjustments": [{"id": "color.saturation", "value": -8}]
+  }
+}
+```
+
+Call `shoot_style {}` to read the brief, `{clear: true}` to clear it, or `{includeControls: true}`
+to see the supported control IDs and ranges. Briefs and curation decisions are session state.
+Applied catalog edits and written export reports persist. If you tune the editing or crop brief
+while keeping the same selection criteria, the chosen photos stay selected. Apply the revised
+look before continuing with the automatic developed selection for export.
+
 1. **Import.** `shoot_import` scans the input folder recursively, or takes `paths` for specific
    files or folders. The import references originals and reports imported, existing, duplicate
    and failed items, including warnings when available.
 2. **Assess and review.** `shoot_assess` takes explicit `ids` or uses the last import. It estimates
    focus and clipping and compares nearby similar photos, with `keep`, `compare`, `review` and
-   `unavailable` outcomes. Review the suggestions for expression, gesture and coverage with
+   `unavailable` outcomes. The assessment remains technical for any brief. Review the photos with
    `shoot_preview`, which returns a contact sheet for up to 12 IDs or a larger single-photo preview.
-   Use `uncropped: true` for the full frame when deciding crop coordinates.
+   Use `uncropped: true` for the full frame when deciding crop coordinates. To save an ordered visual
+   selection, pass `shoot_select {ids, rationale?, decisions?: [{id, reason}]}`. The `ids` are exactly
+   the photos to keep. Use `shoot_report {stage: "select"}` to page through kept and omitted photos,
+   their recorded reasons, and the selection's brief and rationale.
 3. **Develop.** Use `shoot_presets` to find a preset by name or ID. `shoot_import_preset` accepts a
    `.lcpreset`, `.xmp` or `.lrtemplate` develop preset from the input folder and reports unmapped
-   settings. Pass explicit `ids` or `selection: "suggested"` with optional `includeIds` and
-   `excludeIds` to `shoot_develop`. It can apply a preset, adjust tone and white balance, correct
-   lenses and straighten. Use `autoCrop: false` to disable automatic straightening. Use
+   settings. Pass `selection: "curated"` to `shoot_develop` to develop the ordered selection with the
+   current brief. Explicit `ids` and `selection: "suggested"` with optional `includeIds` and
+   `excludeIds` remain available. The tool can apply a preset, adjust tone and white balance,
+   correct lenses and straighten. Use `autoCrop: false` to disable automatic straightening. Use
    `crops: [{id, rect: [left, top, right, bottom]}]` for explicit crops in the oriented,
    straightened full-photo frame, with coordinates from 0 to 1. Existing edits are kept by default,
    with an explicit crop able to change that photo's crop. Check the developed previews and the
-   changed, unchanged, skipped, failed and cancelled outcomes. `shoot_undo_develop` can undo the
-   last develop batch in the same session when it is still the latest catalog change.
+   changed, unchanged, skipped, failed and cancelled outcomes. To try a look, develop a few frames
+   by explicit ID, inspect their previews, and use `shoot_undo_develop` before developing the full
+   selection. Undo applies to the last develop batch in the session while it is the latest catalog change.
 4. **Deliver.** `shoot_export` takes explicit `ids` or `selection: "developed"` for the changed and
    unchanged photos from the last develop batch. Full-resolution JPEG is the default. TIFF and PNG
    are also available. Photos render one at a time to limit peak memory. Output goes to `Export` or
    the `dir` you choose inside the output root.
    Name collisions get a new filename. Check `selected`, `written`, `missing` and `reportError`.
    The JSON file at `reportPath` records written paths, failures and unattempted photos, including
-   interrupted work as of the last saved checkpoint.
+   interrupted work as of the last saved checkpoint. For `selection: "developed"`, the report also
+   records the style used for that batch when one was applied.
 
-`shoot_report` pages through the latest `import`, `assess`, `develop` or `export` stage in this
+`shoot_report` pages through the latest `import`, `assess`, `select`, `develop` or `export` stage in this
 session. Use `status` to filter outcomes and `group` to inspect a burst from the assessment. The
 catalog and export reports remain on disk when the client restarts.
 
 You can give your MCP client a brief like this.
 
-> Review this portrait shoot and keep a varied set with good expressions. Compare burst alternatives
-> in previews before choosing. Apply my Portrait Natural preset and keep crops conservative.
-> Verify the developed previews, export full-resolution JPEGs to Client selects, and tell me which
-> photos were written and why any were missing.
+> Give this shoot a quiet editorial feel. Pick a mix of scene-setting frames, natural gestures and
+> small details. Compare burst alternatives in previews and leave room around hands and movement.
+> Try restrained color on three frames and show me those previews before applying the look to the
+> full selection. When I approve the look, export full-resolution JPEGs to Client selects and tell
+> me which photos were written and why any were missing.
 
 ## Shared core tools
 

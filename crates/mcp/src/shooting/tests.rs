@@ -58,7 +58,10 @@ fn shooting_workflow_reports_every_photo_and_preserves_existing_files() {
 
     let mut server = Server::new(Box::new(Shooting::open(&input, &output, Path::new(".catalog")).unwrap()));
     let definitions = rpc(&mut server, "tools/list", json!({}));
-    assert_eq!(definitions["result"]["tools"].as_array().unwrap().len(), 9);
+    let tools = rows(&definitions["result"], "tools");
+    for name in ["shoot_import", "shoot_style", "shoot_select", "shoot_export"] {
+        assert!(tools.iter().any(|tool| tool["name"] == name), "missing tool {name}");
+    }
     assert_eq!(rpc(&mut server, "resources/list", json!({}))["result"]["resources"], json!([]));
     assert_eq!(rpc(&mut server, "tools/call", json!({"name":"run_command","arguments":{"command":"edit.undo"}}))["result"]["isError"], true);
     assert_eq!(rpc(&mut server, "tools/call", json!({"name":"shoot_import","arguments":{"paths":["../"]}}))["result"]["isError"], true);
@@ -111,4 +114,104 @@ fn shooting_workflow_reports_every_photo_and_preserves_existing_files() {
     assert_eq!(cancelled["counts"]["unattempted"], 1);
     let details = shoot.page(&json!({"stage":"export","status":"unattempted"})).unwrap();
     assert_eq!(details["photos"][0]["id"], ids[1]);
+}
+
+#[test]
+fn shooting_style_guides_curation_and_applies_only_to_the_selected_photos() {
+    let folder = Folder::new();
+    let input = folder.0.join("Input");
+    let output = folder.0.join("Output");
+    let library = Path::new(".catalog");
+    fs::create_dir(&input).unwrap();
+    fs::create_dir(&output).unwrap();
+    for (name, green) in [("A.png", 64), ("B.png", 144)] {
+        let image = Rgba8::from_fn(96, 80, |x, y| [((x * 11 + y * 7) % 222) as u8, green, 160, 255]);
+        fs::write(input.join(name), encode_image("png", &image, 95).unwrap()).unwrap();
+    }
+
+    let mut server = Server::new(Box::new(Shooting::open(&input, &output, library).unwrap()));
+    assert!(call(&mut server, "shoot_style", json!({}))["style"].is_null());
+    let brief = json!({
+        "name":"Ruhiges Editorial",
+        "selection":"Ein enger Einstieg und eine Pause zwischen ähnlichen Motiven.",
+        "editing":"Luftige Mitteltöne, aber natürliche Farben.",
+        "crop":"Blickrichtung frei lassen und Hände im Bild halten.",
+        "adjustments":[{"id":"light.exposure","value":0.75}]
+    });
+    let style = call(&mut server, "shoot_style", json!({"brief":brief,"includeControls":true}));
+    assert_eq!(style["style"], brief);
+    assert!(!style["controls"].is_null(), "{style}");
+    assert_eq!(call(&mut server, "shoot_style", json!({}))["style"], brief);
+
+    assert_eq!(call(&mut server, "shoot_import", json!({}))["available"], 2);
+    assert_eq!(call(&mut server, "shoot_assess", json!({}))["assessed"], 2);
+    let imported = call(&mut server, "shoot_report", json!({"stage":"import"}));
+    let photos = rows(&imported, "photos");
+    let selected = photos[0]["id"].as_u64().unwrap();
+    let omitted = photos[1]["id"].as_u64().unwrap();
+
+    let rationale = "Das erste Bild eröffnet die Strecke mit Raum in Blickrichtung.";
+    let omission = "Die Wiederholung trägt nichts zur Strecke bei.";
+    let curation = call(
+        &mut server,
+        "shoot_select",
+        json!({"ids":[selected],"rationale":rationale,"decisions":[{"id":selected,"reason":rationale},{"id":omitted,"reason":omission}]}),
+    );
+    assert_eq!(curation["stage"], "select");
+    assert_eq!(curation["selected"], 1);
+    assert_eq!(curation["omitted"], 1);
+    for (status, id, reason) in [("selected", selected, rationale), ("omitted", omitted, omission)] {
+        let report = call(&mut server, "shoot_report", json!({"stage":"select","status":status}));
+        let found = rows(&report, "photos");
+        assert_eq!(found.len(), 1, "{report}");
+        assert_eq!(found[0]["status"], status);
+        assert_eq!(found[0]["id"], id);
+        assert_eq!(found[0]["reason"], reason);
+    }
+
+    let developed = call(
+        &mut server,
+        "shoot_develop",
+        json!({"selection":"curated","autoTone":false,"autoWhiteBalance":false,"lensCorrections":false,"autoCrop":false}),
+    );
+    assert_eq!(developed["readyToExport"], 1);
+    assert_eq!(developed["counts"]["changed"], 1);
+    assert_eq!(developed["style"]["name"], brief["name"]);
+    let changes = call(&mut server, "shoot_report", json!({"stage":"develop"}));
+    let photos = rows(&changes, "photos");
+    assert_eq!(photos.len(), 1);
+    assert_eq!(photos[0]["id"], selected);
+    assert!(rows(&photos[0], "changes").contains(&json!("style")), "{changes}");
+
+    let exported = call(&mut server, "shoot_export", json!({"selection":"developed"}));
+    assert_eq!(exported["written"], 1, "{exported}");
+    let manifest: Value = serde_json::from_slice(&fs::read(exported["reportPath"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(manifest["style"], brief);
+    assert_eq!(manifest["rationale"], rationale);
+
+    let mut tuned = brief.clone();
+    tuned["adjustments"][0]["value"] = json!(0.5);
+    call(&mut server, "shoot_style", json!({"brief":tuned}));
+    let selection = call(&mut server, "shoot_report", json!({"stage":"select","status":"selected"}));
+    assert_eq!(selection["photos"][0]["id"], selected);
+    assert_eq!(selection["style"], tuned);
+    let stale = rpc(&mut server, "tools/call", json!({"name":"shoot_export","arguments":{"selection":"developed"}}));
+    assert_eq!(stale["result"]["isError"], true, "{stale}");
+
+    let replacement = json!({"name":"Kontrastreiche Reportage","selection":"Nähe und Bewegung.","editing":"Kräftige Schatten."});
+    assert_eq!(call(&mut server, "shoot_style", json!({"brief":replacement}))["style"]["name"], replacement["name"]);
+    for (name, arguments) in [
+        ("shoot_report", json!({"stage":"select"})),
+        ("shoot_develop", json!({"selection":"curated"})),
+        ("shoot_export", json!({"selection":"developed"})),
+    ] {
+        let rejected = rpc(&mut server, "tools/call", json!({"name":name,"arguments":arguments}));
+        assert_eq!(rejected["result"]["isError"], true, "retained a selection from the previous brief: {rejected}");
+    }
+    assert!(call(&mut server, "shoot_style", json!({"clear":true}))["style"].is_null());
+
+    drop(server);
+    let reopened = Shooting::open(&input, &output, library).unwrap();
+    assert_eq!(reopened.session.develop_of(PhotoId(selected)).unwrap().light.exposure, 0.75);
+    assert_eq!(reopened.session.develop_of(PhotoId(omitted)).unwrap().light.exposure, 0.0);
 }

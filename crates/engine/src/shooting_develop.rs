@@ -4,14 +4,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use lightcraft_catalog::{Op, Photo, PhotoId};
-use lightcraft_develop::{Crop, DevelopSettings, Preset, WbMode};
+use lightcraft_develop::{Crop, DevelopSettings, Preset, WbMode, controls};
 use lightcraft_geom::{CropGeometry, MIN_CROP_FRACTION, Rect};
 use lightcraft_pipeline::SourceInfo;
 use lightcraft_pipeline::{auto, local, upright};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::cmd::{CommandSpec, bad, cmd, has_selection};
+use crate::cmd::{CommandSpec, bad, check_recipe, cmd, has_selection};
 use crate::media::{SourceLevel, SourceRef};
 use crate::presets::apply_preset_to_photo;
 use crate::{Result, Session};
@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shooting Adjustments",
             [],
             None,
-            "{ids?, preset?: in-library ID or unique name, autoTone?: true, autoWhiteBalance?: true, lensCorrections?: true, autoCrop?: false (straighten), includeEdited?: false, crops?: [{id, rect: [x0,y0,x1,y1]}]} — apply one reversible develop batch with per-photo outcomes. Explicit crops use the oriented, straightened full-photo frame (0..1) and may replace the named photo's crop. Ordinary corrections skip edited photos unless includeEdited is true; automatic straightening preserves existing crops. Named preset tone takes precedence.",
+            "{ids?, preset?: in-library ID or unique name, styleAdjustments?: [{id: shared numeric develop control, value: absolute value in its control range}], autoTone?: true, autoWhiteBalance?: true, lensCorrections?: true, autoCrop?: false (straighten), includeEdited?: false, crops?: [{id, rect: [x0,y0,x1,y1]}]} — apply one reversible develop batch with per-photo outcomes. Style adjustments apply after the preset and technical corrections and only set their named controls. Explicit crops use the oriented, straightened full-photo frame (0..1) and may replace the named photo's crop. Ordinary corrections skip edited photos unless includeEdited is true; automatic straightening preserves existing crops. Named preset tone takes precedence over auto tone.",
             has_selection,
             |s, p| prepare(s, p)?.run(|_, _, _| true).commit(s)
         )
@@ -40,6 +40,7 @@ struct Options {
     id: Option<PhotoId>,
     ids: Option<Vec<PhotoId>>,
     preset: Option<String>,
+    style_adjustments: Vec<StyleAdjustment>,
     auto_tone: bool,
     auto_white_balance: bool,
     lens_corrections: bool,
@@ -54,6 +55,7 @@ impl Default for Options {
             id: None,
             ids: None,
             preset: None,
+            style_adjustments: Vec::new(),
             auto_tone: true,
             auto_white_balance: true,
             lens_corrections: true,
@@ -62,6 +64,65 @@ impl Default for Options {
             crops: Vec::new(),
         }
     }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StyleAdjustment {
+    id: String,
+    value: f64,
+}
+
+/// Validate a style adjustment array independently of a particular photo or catalog.
+pub fn validate_style_adjustments(adjustments: &Value) -> Result<()> {
+    let entries: Vec<StyleAdjustment> =
+        serde_json::from_value(adjustments.clone()).map_err(|err| bad(COMMAND, format!("styleAdjustments: {err}")))?;
+    check_style_adjustments(&entries)
+}
+
+fn check_style_adjustments(adjustments: &[StyleAdjustment]) -> Result<()> {
+    let max = controls::CONTROLS.len();
+    if adjustments.len() > max {
+        return Err(bad(COMMAND, format!("styleAdjustments accepts at most {max} controls")));
+    }
+    let recipe = adjustments.iter().map(|entry| (entry.id.clone(), entry.value)).collect::<Vec<_>>();
+    check_recipe(&recipe).map_err(|err| bad(COMMAND, format!("styleAdjustments: {err}")))?;
+    let mut seen = HashSet::with_capacity(adjustments.len());
+    for StyleAdjustment { id, value } in adjustments {
+        if !seen.insert(id) {
+            return Err(bad(COMMAND, format!("duplicate style control `{id}`")));
+        }
+        if let Some(spec) = controls::find(id)
+            && !(spec.min..=spec.max).contains(value)
+        {
+            return Err(bad(COMMAND, format!("style control `{id}` must be between {} and {}", spec.min, spec.max)));
+        }
+    }
+    Ok(())
+}
+
+/// The numeric controls an authored style may set, with their native range and unit.
+pub fn style_controls() -> Value {
+    #[derive(Serialize)]
+    struct StyleControl<'a> {
+        #[serde(flatten)]
+        control: &'a controls::ControlSpec,
+        unit: &'static str,
+    }
+    let controls = controls::CONTROLS
+        .iter()
+        .filter(|spec| check_recipe(&[(spec.id.to_string(), spec.default)]).is_ok())
+        .map(|control| {
+            let unit = match control.id {
+                "light.exposure" | "hdr.maxEv" => "EV",
+                "detail.sharpenRadius" => "pixels",
+                id if id.starts_with("grading.") && id.ends_with(".hue") => "degrees",
+                _ => "slider points",
+            };
+            StyleControl { control, unit }
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!(controls)
 }
 
 #[derive(Deserialize)]
@@ -92,6 +153,7 @@ pub struct PreparedDevelop {
 pub fn prepare(s: &mut Session, params: &Value) -> Result<PreparedDevelop> {
     let mut options: Options =
         if params.is_null() { Options::default() } else { serde_json::from_value(params.clone()).map_err(|err| bad(COMMAND, err.to_string()))? };
+    check_style_adjustments(&options.style_adjustments)?;
     if options.ids.is_some() && options.id.is_some() {
         return Err(bad(COMMAND, "use either `id` or `ids`"));
     }
@@ -200,7 +262,7 @@ impl PreparedDevelop {
             }
         }
         let preset = self.preset.map(|preset| serde_json::json!({"id": preset.id, "name": preset.name}));
-        CompletedDevelop { library: self.library, preset, cancelled, results }
+        CompletedDevelop { library: self.library, preset, style_adjustments: self.options.style_adjustments, cancelled, results }
     }
 }
 
@@ -227,6 +289,7 @@ impl Input {
         let before = &*photo.develop;
         let mut next = before.clone();
         let mut preset_changed = false;
+        let mut style_changed = false;
         let mut notes = Vec::new();
         let (w, h) = (f64::from(photo.width.max(1)), f64::from(photo.height.max(1)));
         let (w, h) = if before.orientation.swaps_axes() { (h, w) } else { (w, h) };
@@ -272,6 +335,13 @@ impl Input {
                 let tone = auto::auto_tone(&source.image, &info, &next);
                 apply_auto_tone(&mut next, tone, preset);
             }
+            for StyleAdjustment { id, value } in &options.style_adjustments {
+                let previous = controls::get(&next, id);
+                if !controls::set(&mut next, id, *value) {
+                    return Outcome::Failed(format!("Style control `{id}` could not be applied"));
+                }
+                style_changed |= controls::get(&next, id) != previous;
+            }
             if options.auto_crop && self.crop.is_none() {
                 if !self.straighten {
                     notes.push("The existing crop or perspective correction was kept");
@@ -302,6 +372,7 @@ impl Input {
         }
         let changes = [
             (preset_changed, "preset"),
+            (style_changed, "style"),
             (next.wb != before.wb, "whiteBalance"),
             (next.light != before.light || next.color != before.color, "tone"),
             (next.optics != before.optics, "optics"),
@@ -340,6 +411,7 @@ fn apply_auto_tone(next: &mut DevelopSettings, tone: auto::AutoTone, preset: Opt
 pub struct CompletedDevelop {
     library: u64,
     preset: Option<Value>,
+    style_adjustments: Vec<StyleAdjustment>,
     cancelled: bool,
     results: Vec<(PhotoId, Option<Arc<Photo>>, Outcome)>,
 }
@@ -425,7 +497,13 @@ impl CompletedDevelop {
         if !ops.is_empty() {
             s.commit(LABEL, Op::Batch { ops })?;
         }
-        Ok(serde_json::json!({"photos": results, "counts": counts, "cancelled": self.cancelled, "preset": self.preset}))
+        Ok(serde_json::json!({
+            "photos": results,
+            "counts": counts,
+            "cancelled": self.cancelled,
+            "preset": self.preset,
+            "styleAdjustments": self.style_adjustments,
+        }))
     }
 }
 
@@ -458,6 +536,60 @@ mod tests {
             s.media.insert_source(id, SourceLevel::Thumb, DecodedSource::new(Arc::new(image), None));
         }
         id
+    }
+
+    #[test]
+    fn shooting_develop_style_overrides_only_its_controls_and_keeps_manual_edits() {
+        let mut s = Session::new();
+        let plain = add_photo(&mut s, "portrait.jpg", true);
+        let protected = add_photo(&mut s, "hand-edited.jpg", true);
+        let mut manual = (*s.develop_of(protected).unwrap()).clone();
+        manual.color.saturation = 20.0;
+        s.set_develop(protected, manual.clone(), "Manual edit").unwrap();
+        let initial = s.develop_of(plain).unwrap();
+        s.presets.push(Preset {
+            id: "user.studio".into(),
+            name: "Studio".into(),
+            group: "Tests".into(),
+            settings: json!({"light":{"exposure":0.8}, "optics":{"profile_vignetting":65.0}}),
+            favorite: false,
+            builtin: false,
+        });
+
+        let commits = s.commits();
+        let recipe = json!([{"id":"light.exposure","value":-0.35},{"id":"color.saturation","value":-16.0},{"id":"grain.amount","value":12.0}]);
+        let report = s.execute(COMMAND, &json!({"ids":[plain, protected], "preset":"user.studio", "styleAdjustments":recipe})).unwrap();
+        assert_eq!(report["styleAdjustments"], recipe);
+        assert!(report["photos"][0]["changes"].as_array().unwrap().iter().any(|change| change == "style"));
+        assert_eq!(report["photos"][1]["status"], "unchanged");
+        let styled = s.develop_of(plain).unwrap();
+        assert_eq!(styled.light.exposure, -0.35, "an authored style overrides the preset's exposure");
+        assert_eq!(styled.color.saturation, -16.0);
+        assert_eq!(styled.grain.amount, 12.0);
+        assert_eq!(styled.wb.mode, WbMode::Auto);
+        assert_eq!(styled.optics.profile_vignetting, 65.0);
+        assert_eq!(styled.crop, initial.crop);
+        assert_eq!(*s.develop_of(protected).unwrap(), manual);
+        assert_eq!(s.commits(), commits + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.develop_of(plain).unwrap(), initial);
+    }
+
+    #[test]
+    fn shooting_develop_rejects_invalid_style_recipes_before_editing() {
+        let mut s = Session::new();
+        let id = add_photo(&mut s, "portrait.jpg", true);
+        let initial = s.develop_of(id).unwrap();
+        for (recipe, reason) in [
+            (json!([{"id":"light.exposure","value":0.2},{"id":"light.exposure","value":-0.2}]), "duplicate"),
+            (json!([{"id":"light.exposure","value":6.0}]), "between"),
+            (json!([{"id":"light.expsoure","value":0.2}]), "unknown recipe control"),
+            (json!([{"id":"crop.angle","value":2.0}]), "geometry control"),
+        ] {
+            let err = s.execute(COMMAND, &json!({"ids":[id], "styleAdjustments":recipe})).unwrap_err();
+            assert!(err.to_string().contains(reason), "{err}");
+            assert_eq!(s.develop_of(id).unwrap(), initial);
+        }
     }
 
     #[test]
