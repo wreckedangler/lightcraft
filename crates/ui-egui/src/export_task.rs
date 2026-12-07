@@ -7,6 +7,7 @@
 //! Needs [`crate::Services::write_shared`] (a thread-safe writer); without it (web) the batch runs
 //! synchronously as before.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -286,9 +287,9 @@ fn export_summary(files: &[Value], photos: Option<&Value>, total: usize, cancell
     m
 }
 
-/// Attach the original identities and reasons to the automation result, and keep an incomplete
-/// export open until it is dismissed. Batch results are ordered, and cancellation leaves a prefix.
-pub(crate) fn record_photo_report(app: &mut LightcraftApp, photos: &[RequestedPhoto], result: &mut Value) -> Option<String> {
+/// Make every completed photo batch available on request and bring missed photos to the user's
+/// attention. Batch results are ordered, and cancellation leaves a prefix.
+pub(crate) fn record_photo_report(app: &mut LightcraftApp, photos: &[RequestedPhoto], result: &mut Value) -> String {
     let files = result.get("files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let cancelled = result["cancelled"] == true;
     let interrupted = result["error"].as_str();
@@ -343,14 +344,20 @@ pub(crate) fn record_photo_report(app: &mut LightcraftApp, photos: &[RequestedPh
         issues.push(issue);
     }
     let selected = photos.len();
+    let mut outputs = files
+        .iter()
+        .take(selected)
+        .flat_map(|file| file["path"].as_str().into_iter().chain(file["partialPaths"].as_array().into_iter().flatten().filter_map(Value::as_str)));
+    let first_output = outputs.next().map(str::to_string);
+    let multiple_folders = first_output.as_ref().is_some_and(|first| {
+        let folder = Path::new(first).parent();
+        outputs.any(|path| Path::new(path).parent() != folder)
+    });
     result["counts"] = json!({
         "selected": selected, "written": written, "skipped": skipped, "failed": failed,
         "unattempted": unattempted, "unconfirmed": unconfirmed
     });
     result["issues"] = json!(issues);
-    if details.is_empty() {
-        return None;
-    }
     let mut summary = if unconfirmed > 0 {
         crate::i18n::tr_format!("Confirmed {written} of {selected} photos exported", written = written, selected = selected)
     } else {
@@ -368,8 +375,22 @@ pub(crate) fn record_photo_report(app: &mut LightcraftApp, photos: &[RequestedPh
     if unconfirmed > 0 {
         summary.push_str(&crate::i18n::tr_format!(" · {unconfirmed} unconfirmed", unconfirmed = unconfirmed));
     }
-    app.export_reports.push_back(Dialog::ExportReport { summary: summary.clone(), details: details.into() });
-    Some(summary)
+    if let Some(photos) = result.get("applePhotos").filter(|photos| !photos.is_null()) {
+        summary.push_str(" · ");
+        summary.push_str(&apple_photos_note(photos));
+    }
+    let incomplete = !details.is_empty();
+    let report = Dialog::ExportReport { summary: summary.clone(), details: details.into(), first_output, multiple_folders };
+    if incomplete {
+        app.export_reports.push_back(report.clone());
+    }
+    app.last_photo_export_report = Some(report);
+    summary
+}
+
+pub(crate) fn show_photo_export_toast(app: &mut LightcraftApp, ctx: &egui::Context, summary: String, photos_failed: bool) {
+    let path = crate::i18n::tr("File › Last Export Report…");
+    app.toast_for(ctx, format!("{summary} · {path}"), if photos_failed { 15.0 } else { 8.0 });
 }
 
 /// Per frame: keep the activity row up to date; when the batch finishes, report it.
@@ -392,7 +413,7 @@ fn poll_active(app: &mut LightcraftApp, ctx: &egui::Context) {
             let requested = app.export.take().and_then(|task| task.photos);
             // Photos refused (permission, not installed…): leave the way out on screen longer
             let photos_failed = matches!(&r, Ok((_, Some(p), _)) if p.get("error").is_some());
-            let (mut message, result) = match r {
+            let (message, result) = match r {
                 Ok((files, photos, _)) => {
                     let m = export_summary(&files, photos.as_ref(), total, cancelled);
                     (m, Some(json!({"files": files, "cancelled": cancelled, "applePhotos": photos})))
@@ -401,14 +422,11 @@ fn poll_active(app: &mut LightcraftApp, ctx: &egui::Context) {
                 Err(e) => (e, None),
             };
             if let Some(mut result) = result {
-                if let Some(photos) = requested
-                    && let Some(summary) = record_photo_report(app, &photos, &mut result)
-                {
-                    message = summary;
-                    if let Some(photos) = result.get("applePhotos").filter(|photos| !photos.is_null()) {
-                        message.push_str(" · ");
-                        message.push_str(&apple_photos_note(photos));
-                    }
+                if let Some(photos) = requested {
+                    let summary = record_photo_report(app, &photos, &mut result);
+                    app.last_export_result = Some(result);
+                    show_photo_export_toast(app, ctx, summary, photos_failed);
+                    return;
                 }
                 app.last_export_result = Some(result);
             }
@@ -428,10 +446,12 @@ fn poll_active(app: &mut LightcraftApp, ctx: &egui::Context) {
             let requested = app.export.take().and_then(|task| task.photos);
             if let Some(photos) = requested {
                 let mut result = json!({"files": [], "cancelled": false, "error": message});
-                record_photo_report(app, &photos, &mut result);
+                let summary = record_photo_report(app, &photos, &mut result);
                 app.last_export_result = Some(result);
+                show_photo_export_toast(app, ctx, summary, false);
+            } else {
+                app.toast(ctx, message);
             }
-            app.toast(ctx, message);
         }
     }
 }
@@ -467,8 +487,12 @@ mod contact_sheet_tests {
         assert!(matches!(app.ui.dialog, Some(Dialog::About)), "the open dialog keeps input");
         app.ui.dialog = None;
         poll(&mut app, &ctx);
-        let Some(Dialog::ExportReport { summary, details }) = app.ui.dialog.as_ref() else { panic!("expected the export report") };
+        let Some(Dialog::ExportReport { summary, details, first_output, multiple_folders }) = app.ui.dialog.as_ref() else {
+            panic!("expected the export report")
+        };
         assert!(summary.contains("1 of 4"));
+        assert_eq!(first_output.as_deref(), Some("/output/first.jpg"));
+        assert!(!multiple_folders);
         assert_eq!(details.len(), 3);
         assert!(details[0].contains("/card-2/DSCF0001.RAF"));
         assert!(details[0].contains("/output/second.jpg"), "the partial output is named");

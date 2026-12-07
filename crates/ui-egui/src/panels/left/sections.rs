@@ -8,6 +8,12 @@ pub(super) const SECTION_GAP: f32 = 10.0;
 /// Height of a section's header.
 const SECTION_HEADER: f32 = 34.0;
 
+pub(crate) fn focus_section(ctx: &egui::Context, section: SidebarSection) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("left-show-section"), (section, frame, true)));
+    ctx.request_repaint();
+}
+
 /// One sidebar section: the gap above it, its header, and (while it is open) the rows `body`
 /// draws. Every section goes through here, so they all fold, space and announce themselves alike.
 /// `rows`: how many rows the section lists at its top level (a folded header says so).
@@ -26,19 +32,21 @@ pub(super) fn section(
     let y = header.top() - SECTION_GAP / 2.0;
     ui.painter().hline(header.left() + 18.0..=(edge - 18.0).max(header.left() + 18.0), y, egui::Stroke::new(1.0, t.divider));
     let show = egui::Id::unique("left-show-section");
-    if let Some((asked, frame)) = ui.data(|d| d.get_temp::<(SidebarSection, u64)>(show))
+    let mut focus = false;
+    if let Some((asked, frame, move_focus)) = ui.data(|d| d.get_temp::<(SidebarSection, u64, bool)>(show))
         && asked == section
     {
-        ui.data_mut(|d| d.remove::<(SidebarSection, u64)>(show));
+        ui.data_mut(|d| d.remove::<(SidebarSection, u64, bool)>(show));
         // asked for by the frame before (a request the section was not drawn for is forgotten),
         // and up or down only: the sidebar stays where it was scrolled sideways
         if ui.ctx().cumulative_frame_nr().saturating_sub(frame) <= 2 {
             let view_top: f32 = ui.data(|d| d.get_temp(egui::Id::unique("left-view-top"))).unwrap_or(header.top());
             let delta = vec2(0.0, view_top - header.top());
             ui.scroll_with_delta_animation(delta, egui::style::ScrollAnimation::none());
+            focus = move_focus;
         }
     }
-    let open = section_header(app, ui, section, header, rows, false).open;
+    let open = section_header(app, ui, section, header, rows, false, focus).open;
     if open {
         let rows_from = ui.cursor().top();
         body(app, ui);
@@ -73,11 +81,11 @@ pub(super) fn pinned_header(app: &mut LightcraftApp, ui: &mut egui::Ui, placed: 
     // over the rows scrolling beneath it
     ui.painter().rect_filled(Rect::from_x_y_ranges(view.x_range(), r.y_range()), 0.0, t.chrome);
     ui.painter().hline(view.x_range(), r.bottom(), egui::Stroke::new(1.0, t.divider));
-    if section_header(app, ui, p.section, r, p.rows, true).toggled {
+    if section_header(app, ui, p.section, r, p.rows, true, false).toggled {
         // folded from here: its own header comes into view, not whatever was below the section
         // (next frame, when the section is laid out folded: see `section`)
         let frame = ui.ctx().cumulative_frame_nr();
-        ui.data_mut(|d| d.insert_temp(egui::Id::unique("left-show-section"), (p.section, frame)));
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("left-show-section"), (p.section, frame, false)));
         ui.ctx().request_repaint();
     }
 }
@@ -180,13 +188,24 @@ pub fn section_drag_feedback(app: &mut LightcraftApp, ctx: &egui::Context) {
 /// it survives restarts), and what the section adds to its header (its button, see `header_button`) sits at
 /// the visible edge. A folded section says how many rows it holds (`rows`, with Window ▸ Show Photo
 /// Counts). `pinned`: this is the copy kept at the top of the sidebar (see `pinned_header`).
-fn section_header(app: &mut LightcraftApp, ui: &mut egui::Ui, section: SidebarSection, r: Rect, rows: usize, pinned: bool) -> HeaderOutcome {
+fn section_header(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    section: SidebarSection,
+    r: Rect,
+    rows: usize,
+    pinned: bool,
+    focus: bool,
+) -> HeaderOutcome {
     let t = Tokens::get(ui.ctx());
     let id = section.id();
     let title = crate::i18n::tr(section.title());
     let (interact, widget) = if pinned { ("sidebar-section-pinned", "sidebarSectionPinned") } else { ("sidebar-section", "sidebarSection") };
     let resp = ui.interact(r, ui.scope_id().with((interact, id)), Sense::click_and_drag());
     register(ui, format!("{widget}:{id}"), r);
+    if focus {
+        resp.request_focus();
+    }
     let toggled = resp.clicked();
     if toggled {
         app.ui.sidebar.toggle_collapsed(section);
@@ -204,10 +223,13 @@ fn section_header(app: &mut LightcraftApp, ui: &mut egui::Ui, section: SidebarSe
     crate::widgets::announce_disclosure(&resp, true, open, title);
     // what is visible of the header: its bar and count end at the panel's edge, like a row's
     let edge = r.right().min(visible_right(ui));
+    let bar = Rect::from_min_max(r.min + vec2(8.0, 2.0), pos2((edge - 8.0).max(r.left() + 8.0), r.bottom() - 2.0));
     let hovered = resp.hovered() && app.ui.dragging_section.is_none();
     if hovered {
-        let bar = Rect::from_min_max(r.min + vec2(8.0, 2.0), pos2((edge - 8.0).max(r.left() + 8.0), r.bottom() - 2.0));
         ui.painter().rect_filled(bar, 4.0, t.hover.gamma_multiply(0.6));
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(bar, 4.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
     }
     let c = pos2(r.left() + 10.0, r.center().y);
     register(ui, format!("{widget}Chevron:{id}"), Rect::from_center_size(c, vec2(16.0, 16.0)));

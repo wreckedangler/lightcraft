@@ -60,131 +60,64 @@ pub(crate) fn whats_new_line(source: &str) -> String {
     crate::i18n::tr(source).replace('`', "").replace('▸', "→").replace('✕', "×").replace('＋', "+")
 }
 
-/// The tour's window title and the labels of its next and last-page buttons: translated in every
-/// catalog, with the pages' text (the test that pins it reads these).
+/// The tour's window and navigation labels, translated in every catalog.
 pub(crate) const WELCOME_TITLE: &str = "Welcome";
 pub(crate) const WELCOME_NEXT: &str = "Next";
 pub(crate) const WELCOME_START: &str = "Get Started";
 
-/// The first-run tour's pages: (title, what it does, where to find it). Every menu path names a
-/// real command (`file.addPhotos`, `view.photoGrid`, `view.detail`, `view.beforeAfter`,
-/// `dialog.cull`, `dialog.export`, `dialog.print`); `›` paints (the menu triangle `▸` does not).
-/// The pages that name a shortcut take the command's live binding at render time
-/// ([`welcome_body`]) — no key is written here, so no platform is shown a chord its menus do
-/// not bind.
-pub(crate) const WELCOME_PAGES: [(&str, &str, &str); 6] = [
-    (
-        "Welcome to LightCraft",
-        "A fast, non-destructive photo library and raw developer: your originals stay untouched, and every edit can be revisited or reset.",
-        "Bring photos in with File › Import Photos…",
-    ),
-    (
-        "Find and organize",
-        "The Photo Grid lays the library out as justified rows: rate, flag and colour-label, filter, and gather photos into albums.",
-        "View › Photo Grid.",
-    ),
-    (
-        "Develop a photo",
-        "Open a photo to develop it: exposure, colour, detail and masks, all non-destructive. Use View › Before/After Side by Side to compare before and after.",
-        "View › Detail View.",
-    ),
-    (
-        "Cull a shoot",
-        "Assisted Culling scores focus and exposure, finds bursts, and flags blurry shots as rejects, so the keepers surface fast.",
-        "Photo › Assisted Culling…",
-    ),
-    (
-        "Share your work",
-        "Export renders JPEG, PNG, TIFF, WebP and more, sized as you like; Print lays a photo out on a page as PDF.",
-        "File › Export… · File › Print…",
-    ),
-    (
-        "Put agents to work",
-        "Everything in LightCraft is a command, so AI agents can drive the running app over MCP: culling, editing, exporting on your word.",
-        "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then lightcraft-cli mcp --connect attaches one to it.",
-    ),
+/// The first-run tour's pages follow a short workflow and name the visible actions.
+pub(crate) const WELCOME_PAGES: [(&str, &str); 4] = [
+    ("Welcome to LightCraft", "Import photos from your computer to get started. Editing keeps your original files intact."),
+    ("Choose photos for an album", "In Photos, click Select Photos, then click each picture you want. Choose New Album… and give it a name."),
+    ("Edit a photo", "Click a photo and choose Edit. Try changing brightness or color. Undo takes back the last change."),
+    ("Save copies to share", "Select photos and choose Export… to save copies. Pick a folder you can find again, then start the export."),
 ];
+pub(crate) const WELCOME_EXPORT_HINT: &str = "Check the number of saved files and open the export folder when the job is done.";
+pub(crate) const WELCOME_WEB_EXPORT: &str = "Select photos and choose Export… to save copies. Find them in your browser’s downloads.";
 
-/// The tour page that names the desktop-only launch flow: an MCP agent attaches over a `--control`
-/// port, which only the desktop app listens on. The browser build omits the page rather than
-/// telling browser users to launch a desktop binary.
-const WELCOME_DESKTOP_ONLY_PAGE: usize = 5;
-
-/// The tour's pages for `web_host` (the browser build) against the desktop's: the browser has no
-/// `--control` port for `lightcraft-cli` to attach to, so its tour omits [`WELCOME_DESKTOP_ONLY_PAGE`].
-/// The parameter is the pure decision; the running host passes [`welcome_pages_host`]'s answer.
-pub(crate) fn welcome_pages(web_host: bool) -> &'static [(&'static str, &'static str, &'static str)] {
-    if web_host { &WELCOME_PAGES[..WELCOME_DESKTOP_ONLY_PAGE] } else { &WELCOME_PAGES }
-}
-
-/// The pages this build's host shows: the web build (wasm32) hides the desktop-only page.
-fn welcome_pages_host() -> &'static [(&'static str, &'static str, &'static str)] {
-    welcome_pages(cfg!(target_arch = "wasm32"))
-}
-
-/// The command whose shortcut a tour page's opening line names.
-fn welcome_page_command(page: usize) -> Option<&'static str> {
-    match page {
-        0 => Some("file.addPhotos"),
-        2 => Some("view.detail"),
-        4 => Some("dialog.print"),
-        _ => None,
-    }
-}
-
-/// The tour page that names Print. The browser build's File menu disables Print
-/// ([`crate::menus::ui_enabled`]), so that host's tour names Export alone in the opening line
-/// ([`welcome_opening`]) instead of a menu item the host greys out.
-const WELCOME_PRINT_PAGE: usize = 4;
-
-/// The opening line a tour page paints under its text: the pages that name a shortcut carry the
-/// command's live binding (`keys`), the Share page names Export alone on the web host, and the
-/// rest paint the page's own sentence.
-pub(crate) fn welcome_opening(page: usize, opening: &str, keys: Option<&str>, web_host: bool) -> String {
-    match (page, keys, web_host) {
-        (WELCOME_PRINT_PAGE, _, true) => crate::i18n::tr("File › Export…").to_string(),
-        (0, Some(keys), _) => crate::i18n::tr_format!("Bring photos in with File › Import Photos… ({keys}).", keys = keys),
-        (2, Some(keys), _) => crate::i18n::tr_format!("View › Detail View ({keys}).", keys = keys),
-        (WELCOME_PRINT_PAGE, Some(keys), _) => crate::i18n::tr_format!("File › Export… · File › Print… ({keys}).", keys = keys),
-        _ => crate::i18n::tr(opening).to_string(),
+/// The last page sends web users to their downloads and desktop users to their chosen folder.
+pub(crate) fn welcome_page(page: usize, web: bool) -> (&'static str, &'static str, Option<&'static str>) {
+    let last = WELCOME_PAGES.len() - 1;
+    let (title, text) = WELCOME_PAGES[page.min(last)];
+    match (page >= last, web) {
+        (true, true) => (title, WELCOME_WEB_EXPORT, None),
+        (true, false) => (title, text, Some(WELCOME_EXPORT_HINT)),
+        (false, _) => (title, text, None),
     }
 }
 
 /// The first-run tour: one page at a time, Back / Skip / Next under it. `close` is set when the
-/// tour is finished (Next on the last page) or skipped.
-fn welcome_body(app: &LightcraftApp, ui: &mut egui::Ui, t: &Tokens, page: &mut usize, close: &mut bool) {
-    let pages = welcome_pages_host();
-    let last = pages.len() - 1;
+/// tour is finished, skipped or handed off to the normal photo picker.
+fn welcome_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, page: &mut usize, close: &mut bool) {
+    use crate::button::{Button, Kind};
+    let total = WELCOME_PAGES.len();
+    let last = total - 1;
     *page = (*page).min(last);
-    let (title, text, opening) = pages[*page];
+    let step = *page + 1;
+    let (title, text, extra) = welcome_page(*page, cfg!(target_arch = "wasm32"));
+    let title = crate::i18n::tr(title);
     ui.add_space(2.0);
-    ui.label(egui::RichText::new(crate::i18n::tr(title)).font(t.semibold(16.0)).color(t.text));
+    ui.label(egui::RichText::new(crate::i18n::tr_format!("Step {step} of {total}", step = step, total = total)).color(t.text_dim));
+    let heading = ui.label(egui::RichText::new(title).font(t.semibold(16.0)).color(t.text));
+    ui.ctx().accesskit_node_builder(heading.id, |node| node.set_live(egui::accesskit::Live::Polite));
     ui.label(egui::RichText::new(crate::i18n::tr(text)).color(t.text_label));
-    ui.add_space(2.0);
-    // The pages that name a shortcut show the command's live binding, painted the way the menus
-    // paint theirs (`menubar::shortcut_text`: `⌘⇧I` on macOS, `Ctrl+Shift+I` elsewhere) — never
-    // a hard-coded key. A command whose binding was removed shows the menu path alone.
-    let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
-    let keys = welcome_page_command(*page)
-        .and_then(|id| crate::shortcuts::shortcut_of(&app.ui.settings.keymap, id))
-        .map(|sc| crate::menus::menubar::shortcut_text(sc, mac));
-    let opening = welcome_opening(*page, opening, keys.as_deref(), cfg!(target_arch = "wasm32"));
-    ui.label(egui::RichText::new(opening).color(t.text_dim));
-    ui.add_space(8.0);
-    // progress dots, centred: the active page's is the accent
-    let spacing = 12.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-    let x0 = rect.center().x - spacing * (last as f32) / 2.0;
-    for i in 0..pages.len() {
-        let c = egui::pos2(x0 + i as f32 * spacing, rect.center().y);
-        ui.painter().circle_filled(c, if i == *page { 2.5 } else { 1.5 }, if i == *page { t.accent } else { t.text_dim });
+    if let Some(extra) = extra {
+        ui.label(egui::RichText::new(crate::i18n::tr(extra)).color(t.text_label));
+    }
+    let import = *page == 0 && (app.services.picker.is_some() || app.services.pick_files.is_some());
+    if import && Button::new("Import Photos…").kind(Kind::Primary).widget("button:welcomeImport").show(ui).clicked() {
+        match app.run("file.addPhotos", json!({})) {
+            // The picker returns to the photo library if cancelled. If it supplies paths, the
+            // ordinary import review is free to open because the Welcome dialog has closed.
+            Ok(_) => *close = true,
+            Err(error) => app.toast_error(ui.ctx(), error),
+        }
     }
     ui.add_space(8.0);
-    use crate::button::{Button, Kind};
     let back = Button::new(crate::i18n::tr("Back")).widget("button:welcomeBack").enabled(*page > 0).min_width(72.0);
     let skip = Button::new(crate::i18n::tr("Skip")).kind(Kind::Ghost).widget("button:welcomeSkip").min_width(72.0);
     let next_label = if *page == last { crate::i18n::tr(WELCOME_START) } else { crate::i18n::tr(WELCOME_NEXT) };
-    let next = Button::new(next_label).kind(Kind::Primary).widget("button:welcomeNext").min_width(84.0);
+    let next = Button::new(next_label).kind(if import { Kind::Secondary } else { Kind::Primary }).widget("button:welcomeNext").min_width(84.0);
     let gap = ui.spacing().item_spacing.x;
     let row_w = ui.available_width().max(ui.min_rect().width()).max(1.0);
     let (skip_w, next_w) = (skip.desired_size(ui).x, next.desired_size(ui).x);
@@ -196,7 +129,11 @@ fn welcome_body(app: &LightcraftApp, ui: &mut egui::Ui, t: &Tokens, page: &mut u
         if skip.show(ui).clicked() {
             *close = true;
         }
-        if next.show(ui).clicked() {
+        let next = next.show(ui);
+        if ui.is_enabled() && just_opened(ui, "welcome-navigation") {
+            next.request_focus();
+        }
+        if next.clicked() {
             if *page == last {
                 *close = true;
             } else {
@@ -565,7 +502,7 @@ fn photos_ok_label(verb: &str, n: usize) -> String {
 /// Recently Deleted is restored, not moved (its files stay where they are), so Move counts those apart:
 /// "Move 2 Photos · Restore 1 Photo", or "Restore 1 Photo" when nothing is left to move.
 fn import_ok_label(opts: &crate::import::ImportDialog) -> String {
-    let n = opts.selected_paths().len();
+    let n = opts.selected_count();
     if !(opts.copy && opts.move_files) {
         return photos_ok_label("Import", n);
     }
@@ -653,6 +590,12 @@ fn sam_ok_label(dlg: &Dialog, sam: &SamState) -> &'static str {
 /// Whether the confirm button works: installing waits for the licence to be accepted (and Synchronize waits for the
 /// scan), a rename waits for its conflicts to be settled, smart-album rules that can't mean anything wait to be fixed.
 fn can_confirm(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> bool {
+    if let Dialog::Import { opts } = dlg {
+        return opts.selected_count() > 0;
+    }
+    if matches!(dlg, Dialog::Export { .. }) && choosing_export_folder(app) {
+        return false;
+    }
     let rename_blocked = match dlg {
         Dialog::RenamePerson { from, to, merge } => {
             let plan = person_rename_plan(&app.session.catalog, from, to);
@@ -952,16 +895,43 @@ fn whats_new_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
     });
 }
 
-fn export_report_body(ui: &mut egui::Ui, dlg: &Dialog, body_max: f32) {
-    let Dialog::ExportReport { summary, details } = dlg else { return };
+fn export_report_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &Dialog, body_max: f32) {
+    let Dialog::ExportReport { summary, details, first_output, multiple_folders } = dlg else { return };
     ui.add(egui::Label::new(summary).wrap().selectable(true));
-    if crate::button::Button::new("Copy Report").widget("button:exportReportCopy").show(ui).clicked() {
-        ui.ctx().copy_text(format!("{summary}\n\n{}", details.join("\n")));
+    let output_folder = first_output.as_ref().and_then(|path| std::path::Path::new(path).parent()).filter(|path| !path.as_os_str().is_empty());
+    if let Some(folder) = output_folder {
+        let folder = folder.to_string_lossy();
+        ui.add(egui::Label::new(folder.as_ref()).truncate().show_tooltip_when_elided(false).selectable(true)).on_hover_text(folder.as_ref());
+    }
+    ui.horizontal_wrapped(|ui| {
+        if let Some((reveal, path)) = app.services.reveal.as_mut().zip(first_output.as_deref()) {
+            let label = if *multiple_folders { "Open First Export Folder" } else { "Open Export Folder" };
+            if crate::button::Button::new(label).widget("button:exportReportOpenFolder").show(ui).clicked()
+                && let Err(error) = reveal(path)
+            {
+                app.toast_error(ui.ctx(), error);
+            }
+        }
+        if crate::button::Button::new("Copy Report").widget("button:exportReportCopy").show(ui).clicked() {
+            let mut report = summary.clone();
+            if let Some(folder) = output_folder {
+                report.push('\n');
+                report.push_str(&folder.to_string_lossy());
+            }
+            if !details.is_empty() {
+                report.push_str("\n\n");
+                report.push_str(&details.join("\n"));
+            }
+            ui.ctx().copy_text(report);
+        }
+    });
+    if details.is_empty() {
+        return;
     }
     let row_height = ui.text_style_height(&egui::TextStyle::Body);
     egui::ScrollArea::vertical()
         .id_salt("export-report-photos")
-        .max_height((body_max - 100.0).clamp(60.0, 360.0))
+        .max_height((body_max - 125.0).clamp(60.0, 360.0))
         .auto_shrink([false, true])
         .show_rows(ui, row_height, details.len(), |ui, rows| {
             for detail in details.get(rows).unwrap_or_default() {
@@ -1442,6 +1412,11 @@ fn contact_sheet_summary(n: usize, pages: usize) -> String {
 
 /// The width of the Export dialog's options.
 const EXPORT_BODY_W: f32 = 581.0;
+pub(crate) const EXPORT_FOLDER_PICK: &str = "dialog.exportFolder";
+
+pub(crate) fn choosing_export_folder(app: &LightcraftApp) -> bool {
+    app.pending_picks.iter().any(|pending| pending.command == EXPORT_FOLDER_PICK)
+}
 
 /// The body of the Export dialog.
 fn export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
@@ -1451,18 +1426,21 @@ fn export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut
     ui.set_min_width(EXPORT_BODY_W);
     let n = app.session.selection.ids.len().max(1);
     ui.label(egui::RichText::new(crate::i18n::tr_format!("{n} photo{}", if n == 1 { "" } else { "s" }, n = n)).color(t.text_dim));
+    export_folder_rows(app, ui, opts, dir);
     export_preset_row(app, ui, opts, full_size, resize, limit_kb);
     ui.add_space(4.0);
     export_format_rows(ui, t, opts);
-    export_color_rows(ui, t, opts);
     export_quality_rows(ui, opts, limit_kb);
     if opts.format.is_rendered() {
         export_size(ui, full_size, resize, &mut opts.ppi);
+    }
+    export_color_rows(ui, t, opts);
+    if opts.format.is_rendered() {
         export_output_rows(app, ui, opts, *full_size, *resize);
     }
     ui.add_space(4.0);
     export_naming_rows(ui, opts);
-    export_destination_rows(app, ui, t, opts, dir);
+    export_destination_options(ui, t, opts);
     export_save_preset_row(app, ui, opts, *full_size, resize, *limit_kb, preset_name);
 }
 
@@ -1814,8 +1792,8 @@ fn export_naming_rows(ui: &mut egui::Ui, opts: &mut ExportOptions) {
     }
 }
 
-/// Export dialog: where the files go and what happens when one exists.
-fn export_destination_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, opts: &mut ExportOptions, dir: &mut String) {
+/// Export dialog: where the files go.
+fn export_folder_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut ExportOptions, dir: &mut String) {
     // like Lightroom Classic's Export To: one folder, or each photo's own folder (not on
     // the web, where originals live in the browser's storage, not in folders)
     use lightcraft_engine::export::DestinationMode as D;
@@ -1829,19 +1807,33 @@ fn export_destination_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Token
         );
     }
     if opts.destination_mode == D::SpecificFolder {
-        field(ui, "Folder", |ui| {
+        field(ui, "Export Folder", |ui| {
             trailing_button_row(ui, |ui| {
-                if app.services.pick_folder.is_some()
-                    && crate::widgets::text_button(ui, "exportChooseFolder", crate::i18n::tr("Choose…"), false).clicked()
-                    && let Some(pick) = app.services.pick_folder.as_mut()
-                    && let Some(d) = pick()
+                if (app.services.picker.is_some() || app.services.pick_folder.is_some())
+                    && crate::widgets::text_button(ui, "exportChooseFolder", "Choose Folder…", false).clicked()
+                    && let crate::pick::Picked::Now(paths) = crate::pick::ask(
+                        app,
+                        EXPORT_FOLDER_PICK,
+                        &json!({}),
+                        "path",
+                        crate::pick::PickRequest::folder(crate::i18n::tr("Choose Export Folder…")),
+                        |services| services.pick_folder.as_mut().map(|pick| pick().into_iter().collect()),
+                    )
+                    && let Some(path) = paths.into_iter().next()
                 {
-                    *dir = d;
+                    *dir = path;
                 }
-                crate::widgets::named(ui.add(egui::TextEdit::singleline(dir).desired_width(ui.available_width())), crate::i18n::tr("Folder"));
+                crate::text_field::TextField::singleline("field:exportFolder", dir)
+                    .label(crate::i18n::tr("Export Folder"))
+                    .width(ui.available_width())
+                    .show(ui);
             });
         });
     }
+}
+
+/// Export dialog: subfolders, existing files and Apple Photos.
+fn export_destination_options(ui: &mut egui::Ui, t: &Tokens, opts: &mut ExportOptions) {
     let subfolder_widget = "field:exportSubfolder";
     let subfolder_id = crate::text_field::id(subfolder_widget);
     field(ui, "Subfolder", |ui| {
@@ -2194,7 +2186,7 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
         Dialog::DenoiseModel { info, accepted } => crate::panels::denoise::model_dialog(app, ui, t, info, accepted),
         Dialog::FaceModel { info, accepted, .. } => crate::panels::faces::model_dialog(app, ui, t, info, accepted),
         Dialog::LightroomResult { .. } => lightroom_result_body(ui, dlg),
-        Dialog::ExportReport { .. } => export_report_body(ui, dlg, body_max),
+        Dialog::ExportReport { .. } => export_report_body(app, ui, dlg, body_max),
         Dialog::SystemInfo { .. } => system_info_body(ui, t, dlg),
         Dialog::AllMetadata { .. } => all_metadata_body(ui, t, dlg),
         Dialog::SmartRules { .. } => smart_rules_body(app, ui, t, dlg),

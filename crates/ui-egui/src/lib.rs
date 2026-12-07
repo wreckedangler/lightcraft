@@ -376,6 +376,8 @@ pub struct LightcraftApp {
     pub tasks: tasks::Tasks,
     /// The files of the last finished background export (`ui.inspect` → `export.last`).
     pub last_export_result: Option<Value>,
+    /// The latest finished photo export, available on request even after its notification clears.
+    pub(crate) last_photo_export_report: Option<state::Dialog>,
     /// Incomplete photo exports waiting for the current dialog to close, oldest first.
     pub(crate) export_reports: std::collections::VecDeque<state::Dialog>,
     /// The last slideshow export's end has been told (a toast).

@@ -262,14 +262,14 @@ impl ImportDialog {
         let checked = self.checked.iter().enumerate().filter(|(i, on)| **on && self.importable(*i));
         checked.filter(|(i, _)| restoring && self.is_trashed(*i)).count()
     }
+    fn selected_candidates(&self) -> impl Iterator<Item = &ImportCandidate> {
+        self.candidates.iter().zip(&self.checked).enumerate().filter(|(i, (_, on))| **on && self.importable(*i)).map(|(_, (c, _))| c)
+    }
+    pub(crate) fn selected_count(&self) -> usize {
+        self.selected_candidates().count()
+    }
     pub fn selected_paths(&self) -> Vec<String> {
-        self.candidates
-            .iter()
-            .zip(&self.checked)
-            .enumerate()
-            .filter(|(i, (_, on))| **on && self.importable(*i))
-            .map(|(_, (c, _))| c.path.clone())
-            .collect()
+        self.selected_candidates().map(|c| c.path.clone()).collect()
     }
     /// The `organize` param of `library.import` (`None` = the default, by day); an unusable
     /// custom folder template is an error.

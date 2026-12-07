@@ -86,7 +86,7 @@ pub(crate) fn services(cc: &eframe::CreationContext<'_>, log_file: Option<&std::
             } else if cfg!(target_os = "windows") {
                 explorer_select_command(path).status()
             } else {
-                let dir = std::path::Path::new(path).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_else(|| ".".into());
+                let dir = std::path::Path::new(path).parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
                 std::process::Command::new("xdg-open").arg(dir).status()
             };
             status

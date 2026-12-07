@@ -112,12 +112,16 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, top: f32) {
                     ui.painter().line_segment([pos2(grip.center().x - 12.0, y), pos2(grip.center().x + 12.0, y)], Stroke::new(1.0, t.text_dim));
                 }
                 let max_scroll_h = (available_h - footer_reserve).max(0.0);
+                // A floating scrollbar's full hit area covers the row's cancel button when the
+                // list overflows. Let the scrollbar take its own space only when it is needed.
+                ui.spacing_mut().scroll.floating = false;
                 egui::ScrollArea::vertical().max_height(max_scroll_h).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, |ui| {
+                    let row_width = ui.available_width().min(inner);
                     for (i, task) in tasks.iter().take(shown).enumerate() {
                         if i > 0 {
                             ui.add_space(6.0);
                         }
-                        let (clicked, hovered) = row(ui, &t, task, inner);
+                        let (clicked, hovered) = row(ui, &t, task, row_width);
                         if clicked {
                             cancel = Some(task.id);
                         }

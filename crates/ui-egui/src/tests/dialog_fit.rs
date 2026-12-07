@@ -74,6 +74,33 @@ fn export_dialog_fits_a_short_window_and_its_button_exports() {
     }
 }
 
+#[test]
+fn export_folder_picker_is_visible_and_updates_the_pending_export() {
+    let mut h = export_dialog([1100.0, 520.0]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut response = Some(rx);
+    h.app.services.picker = Some(Box::new(move |request| {
+        assert_eq!(request.kind, crate::pick::PickKind::Folder);
+        assert_eq!(request.title.as_deref(), Some(crate::i18n::tr("Choose Export Folder…")));
+        Ok(response.take().expect("one folder dialog"))
+    }));
+    h.step();
+    let choose = rect(&h, "button:exportChooseFolder");
+    assert!(rect(&h, "dialog:window").contains_rect(choose));
+    assert!(choose.bottom() < rect(&h, "dropdown:exportFormat").top());
+    let r = h.request("ui.clickWidget", json!({"id": "button:exportChooseFolder"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    assert!(crate::dialogs::choosing_export_folder(&h.app));
+    let r = h.request("ui.dialog.confirm", json!({}), T);
+    assert_eq!(r["ok"], false, "export waits for the requested folder: {r}");
+    assert!(h.app.export.is_none());
+    tx.send(vec!["/chosen-export-folder".into()]).unwrap();
+    h.step();
+    let Some(crate::state::Dialog::Export { dir, .. }) = &h.app.ui.dialog else { panic!("the export settings remain open") };
+    assert_eq!(dir, "/chosen-export-folder");
+}
+
 // Scenario: Cancel is on screen too, and closes the dialog
 #[test]
 fn export_dialog_cancel_is_on_screen_in_a_short_window() {

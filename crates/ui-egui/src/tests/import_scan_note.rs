@@ -79,6 +79,35 @@ fn has_note_widget(h: &mut Headless) -> bool {
     h.request("ui.widgets", json!({}), T).to_string().contains("label:importScanNote")
 }
 
+#[test]
+fn the_review_explains_file_handling_and_requires_a_selection() {
+    let dir = Scratch::new("selection");
+    write_png(&dir.0.join("a.png"), 1);
+    write_png(&dir.0.join("b.png"), 2);
+    let mut h = headless();
+    open_review(&mut h, &dir);
+    h.step();
+    let d = review(&mut h);
+    assert!(!d.copy && !d.move_files, "regular file imports keep originals in place");
+    assert!(shows(&h, "Selected for import: 2 of 2"));
+    assert!(shows(&h, "Keep files in place"));
+
+    let r = h.request("ui.clickWidget", json!({"id": "button:importNone"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    assert!(shows(&h, "Selected for import: 0 of 2"));
+    assert!(shows(&h, "Select at least one photo to import."));
+    h.request("ui.clickWidget", json!({"id": "button:dialogOk"}), T);
+    assert_eq!(review(&mut h).selected_count(), 0);
+    assert!(h.app.import.is_none());
+
+    let r = h.request("ui.clickWidget", json!({"id": "button:importAll"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    assert!(shows(&h, "Selected for import: 2 of 2"));
+    assert!(shows(&h, "Import 2 Photos"));
+}
+
 /// A text file beside the pictures: the review lists the pictures, and says one file was skipped.
 #[test]
 fn the_review_says_how_many_files_were_skipped() {

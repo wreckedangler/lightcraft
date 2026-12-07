@@ -153,6 +153,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "dialog.export",
             "app.exportPrevious",
             "@Export with Preset",
+            "dialog.exportReport",
             "---",
             "dialog.print",
             "dialog.contactSheet",

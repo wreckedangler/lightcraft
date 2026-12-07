@@ -270,6 +270,37 @@ fn export_shows_a_row_and_stops_on_activity_cancel() {
 }
 
 #[test]
+fn successful_export_can_be_reopened_from_file_menu_without_interrupting_work() {
+    use crate::state::Dialog;
+    let mut h = demo();
+    h.app.services.write_shared = Some(slow_writer(200));
+    let revealed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = revealed.clone();
+    h.app.services.reveal = Some(Box::new(move |path| {
+        capture.lock().unwrap().push(path.to_string());
+        Ok(())
+    }));
+    assert!(!crate::menus::ui_enabled(&h.app, "dialog.exportReport"));
+    start_export(&mut h, 1);
+    h.app.ui.dialog = Some(Dialog::About);
+    assert!(h.step_until(T, |h| h.app.export.is_none()));
+    assert!(matches!(h.app.ui.dialog, Some(Dialog::About)));
+    let result = h.app.last_export_result.as_ref().unwrap();
+    assert_eq!(result["counts"]["written"], 1);
+    assert_eq!(result["counts"]["failed"], 0);
+    let output = result["files"][0]["path"].as_str().unwrap().to_string();
+    click(&mut h, "button:dialogOk");
+    assert!(h.app.ui.dialog.is_none(), "successful exports leave the editor usable");
+    click(&mut h, "menu:File");
+    click(&mut h, "menuitem:dialog.exportReport");
+    let Some(Dialog::ExportReport { summary, details, .. }) = h.app.ui.dialog.as_ref() else { panic!("expected the last export report") };
+    assert!(summary.contains("1 of 1"), "{summary}");
+    assert!(details.is_empty());
+    click(&mut h, "button:exportReportOpenFolder");
+    assert_eq!(*revealed.lock().unwrap(), [output]);
+}
+
+#[test]
 fn dead_export_worker_leaves_no_row() {
     let mut h = demo();
     h.app.services.write_shared = Some(std::sync::Arc::new(|_: &str, _: &[u8]| -> Result<(), String> { panic!("synthetic writer panic") }));

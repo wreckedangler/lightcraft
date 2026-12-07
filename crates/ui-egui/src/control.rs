@@ -444,6 +444,9 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                 Err(e) => err(e),
             }
         }
+        "ui.dialog.confirm" if matches!(app.ui.dialog, Some(crate::state::Dialog::Export { .. })) && crate::dialogs::choosing_export_folder(app) => {
+            err(crate::i18n::tr(NO_EXPORT_FOLDER))
+        }
         "ui.dialog.confirm" => match app.ui.dialog.take() {
             Some(d) => {
                 let r = crate::panels::dialogs::confirm_dialog(app, &d);
@@ -644,7 +647,9 @@ pub fn export_active(app: &mut LightcraftApp, p: &Value) -> Result<Value, String
         if report {
             let photos = crate::export_task::requested_photos(&app.session, ids.iter().copied());
             out["cancelled"] = json!(false);
-            crate::export_task::record_photo_report(app, &photos, &mut out);
+            let summary = crate::export_task::record_photo_report(app, &photos, &mut out);
+            let ctx = app.tasks.repaint.clone().unwrap_or_default();
+            crate::export_task::show_photo_export_toast(app, &ctx, summary, out["applePhotos"].get("error").is_some());
             app.last_export_result = Some(out.clone());
         }
         out

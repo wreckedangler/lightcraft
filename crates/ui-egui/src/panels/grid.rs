@@ -315,6 +315,12 @@ fn show_inner(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if app.ui.filter_bar {
         super::filterbar::show(app, ui);
     }
+    if app.photo_selection_mode && !ids.is_empty() {
+        let t = Tokens::get(ui.ctx());
+        egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(20, 6)).show(ui, |ui| {
+            ui.label(crate::i18n::tr("Click each photo you want to select."));
+        });
+    }
     app.canvas_rect = Some(ui.max_rect());
     if ids.is_empty() {
         // an album on a loop is empty because of the loop, whatever filters are on
@@ -324,21 +330,19 @@ fn show_inner(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         };
         if let Some((title, body)) = loop_note {
             super::empty_message(ui, ui.max_rect(), &title, &body);
-        } else if !chips.is_empty() {
+        } else if !chips.is_empty() || app.session.filter != Default::default() {
             let body = match total {
                 Some(n) if n > 0 => {
                     crate::i18n::tr_format!("{n} photos in {} are hidden by the filters above", crate::i18n::source_title(&app.session), n = n)
                 }
-                _ => "Remove a filter above, or choose Clear all".to_string(),
+                _ => crate::i18n::tr("Clear the filters to show photos in this view.").to_string(),
             };
-            super::empty_message(ui, ui.max_rect(), "No photos match the active filters", &body);
-        } else if app.session.filter != Default::default() {
-            super::empty_message(
-                ui,
-                ui.max_rect(),
-                "No matching photos",
-                "A filter is hiding this view's photos: change it, or clear it (View → Clear Filters)",
-            );
+            let clear = super::EmptyAction { command: "library.clearFilter", label: "Clear Filters", widget: "button:emptyClearFilters" };
+            if let Some(command) = super::empty_state(ui, ui.max_rect(), "No photos match the active filters", &body, &[clear], None)
+                && let Err(error) = app.run(command, json!({}))
+            {
+                app.toast_error(ui.ctx(), error);
+            }
         } else if app.session.source == lightcraft_engine::LibrarySource::Folder {
             super::empty_message(ui, ui.max_rect(), "No photos in this folder", "Turn on Include subfolders, or pick another folder under Local");
         } else if super::empty_library::shown(&app.session) {

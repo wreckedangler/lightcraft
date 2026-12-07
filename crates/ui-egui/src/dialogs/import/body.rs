@@ -100,14 +100,18 @@ pub(crate) fn scan_note(d: &ImportDialog) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// The dialog body: options, then the candidate grid.
-pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
+/// Show the selection and any reason photos were left out at the top of the review.
+fn selection_header(ui: &mut egui::Ui, d: &mut ImportDialog) {
+    use crate::button::Button;
+
     let t = Tokens::get(ui.ctx());
     let n = d.candidates.len();
+    let sel = d.selected_count();
     let (dups, in_source, trashed) = dup_counts(d);
-    let sel = d.selected_paths().len();
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(crate::i18n::tr_format!("{n} found · {sel} selected", n = n, sel = sel)).color(t.text));
+    ui.horizontal_wrapped(|ui| {
+        let count = crate::i18n::tr_format!("Selected for import: {sel} of {n}", sel = sel, n = n);
+        let label = ui.label(egui::RichText::new(count).color(t.text));
+        ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
         if dups > 0 {
             ui.label(egui::RichText::new(crate::i18n::tr_format!("· {dups} already in the library", dups = dups)).color(t.text_dim));
         }
@@ -118,17 +122,26 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
         if trashed > 0 {
             ui.label(egui::RichText::new(crate::i18n::tr_format!("· {trashed} in Recently Deleted", trashed = trashed)).color(t.text_dim));
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::widgets::text_button(ui, "importNone", crate::i18n::tr("Uncheck All"), false).clicked() {
-                d.checked.iter_mut().for_each(|c| *c = false);
+        if Button::new("Select All").small().widget("button:importAll").show(ui).clicked() {
+            for i in 0..d.checked.len().min(n) {
+                d.checked[i] = d.checked_by_default(i);
             }
-            if crate::widgets::text_button(ui, "importAll", crate::i18n::tr("Check All"), false).clicked() {
-                for i in 0..n {
-                    d.checked[i] = d.checked_by_default(i);
-                }
-            }
-        });
+        }
+        if Button::new("Deselect All").small().widget("button:importNone").show(ui).clicked() {
+            d.checked.fill(false);
+        }
     });
+    if sel == 0 {
+        let hint = if (0..n).any(|i| d.importable(i)) { "Select at least one photo to import." } else { "There are no photos available to import." };
+        ui.label(egui::RichText::new(crate::i18n::tr(hint)).color(t.text_label));
+    }
+}
+
+/// The dialog body: the candidate grid and the import options.
+pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
+    let t = Tokens::get(ui.ctx());
+    let n = d.candidates.len();
+    selection_header(ui, d);
     // what the scan left out, when it left something out
     if let Some(note) = scan_note(d) {
         let r = ui.label(egui::RichText::new(note).color(t.caution).small());
@@ -202,22 +215,20 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
                 .small(),
         );
     }
-    field(ui, "Transfer", |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if crate::widgets::text_button(ui, "importAdd", crate::i18n::tr("Add in place"), !d.copy)
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(crate::i18n::tr("Original files")).color(t.text_label));
+        if crate::widgets::text_button(ui, "importAdd", "Keep files in place", !d.copy)
             .on_hover_text(crate::i18n::tr("Reference the files where they are"))
             .clicked()
         {
             d.set_transfer(false, false);
         }
         let can_copy = app.session.library.as_ref().is_some_and(|l| l.on_disk) || app.services.pick_folder.is_some();
-        let r =
-            ui.add_enabled_ui(can_copy, |ui| crate::widgets::text_button(ui, "importCopy", crate::i18n::tr("Copy"), d.copy && !d.move_files)).inner;
+        let r = ui.add_enabled_ui(can_copy, |ui| crate::widgets::text_button(ui, "importCopy", "Copy files", d.copy && !d.move_files)).inner;
         if r.on_hover_text(crate::i18n::tr("Copy the files (into the library's Originals/, or a folder you choose)")).clicked() {
             d.set_transfer(true, false);
         }
-        let r =
-            ui.add_enabled_ui(can_copy, |ui| crate::widgets::text_button(ui, "importMove", crate::i18n::tr("Move"), d.copy && d.move_files)).inner;
+        let r = ui.add_enabled_ui(can_copy, |ui| crate::widgets::text_button(ui, "importMove", "Move files", d.copy && d.move_files)).inner;
         if r.on_hover_text(crate::i18n::tr("Move the files (into the library's Originals/, or a folder you choose), removing them from the source"))
             .clicked()
         {
@@ -232,7 +243,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
             (true, true) => {
                 "Move: the files are moved to the folder below; each original (and its XMP sidecar) is removed from the source only after its copy is verified. Duplicates and files that fail stay where they are."
             }
-            _ => "Add in place: the library references the files where they are; nothing is copied or moved.",
+            _ => "Your photos stay where they are. Keep the original files available to edit or export.",
         }))
         .color(if d.copy && d.move_files { t.caution } else { t.text_dim })
         .small(),
@@ -557,10 +568,12 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
     let Some(c) = d.candidates.get(i).cloned() else { return };
     let Ok(slot_index) = u32::try_from(i) else { return };
     let ok = d.importable(i);
+    let on = d.checked.get(i).copied().unwrap_or(false) && ok;
     let img = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width()));
-    let resp = ui.interact(img, egui::Id::unique(("import-cell", i)), Sense::click());
-    crate::widgets::announce(&resp, c.name.clone());
-    register(ui, format!("import:{i}"), img);
+    let sense = if ok { Sense::click() } else { Sense::hover() };
+    let resp = ui.interact(rect, egui::Id::unique(("import-cell", i)), sense);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, resp.enabled() && ok, on, &c.name));
+    register(ui, format!("import:{i}"), rect);
     let p = ui.painter();
     p.rect_filled(img, 3.0, t.skeleton);
     // thumbnail (background job; the grid only asks for the cells in view)
@@ -574,7 +587,6 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
         let tint = if ok { Color32::WHITE } else { Color32::from_gray(110) };
         p.image(tex.id(), fit, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
     }
-    let on = d.checked.get(i).copied().unwrap_or(false) && ok;
     if on {
         p.rect_stroke(img, 3.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
     }

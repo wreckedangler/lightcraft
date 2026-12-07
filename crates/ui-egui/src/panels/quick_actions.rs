@@ -4,9 +4,12 @@ use serde_json::{Value, json};
 
 use crate::LightcraftApp;
 use crate::button::Button;
+use crate::docking::{self, Panel};
 use crate::icons::Icon;
+use crate::sidebar::SidebarSection;
 use crate::state::{RightPanel, ViewMode};
 use crate::theme::Tokens;
+use lightcraft_engine::LibrarySource;
 
 fn in_grid(app: &LightcraftApp) -> bool {
     matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid)
@@ -26,7 +29,7 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         || super::library_problem::blocks_dialog_input(app)
         || crate::updates_ui::blocks_input(app);
     egui::Panel::top("quick_actions")
-        .default_size(36.0)
+        .default_size(42.0)
         .resizable(false)
         .frame(egui::Frame::NONE.fill(tokens.chrome).inner_margin(egui::Margin::symmetric(12, 6)))
         .show(ui, |ui| {
@@ -36,22 +39,36 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 }
 
 fn buttons(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    let grid = in_grid(app);
     let has_photo = app.session.active().is_some();
-    let deleted = app.session.source == lightcraft_engine::LibrarySource::RecentlyDeleted;
+    let deleted = app.session.source == LibrarySource::RecentlyDeleted;
+    let viewing_photos = in_grid(app);
+    let editing = app.ui.view == ViewMode::Detail && app.ui.right == RightPanel::Edit && docking::exposed(app, Panel::Tools);
 
-    command(app, ui, Button::new("Import Photos…").icon(Icon::Plus), "file.addPhotos");
-    if !grid {
-        command(app, ui, Button::new("Photo Grid").icon(Icon::GridPhoto), "view.photoGrid");
+    if workspace_button(ui, Button::new("Photos").icon(Icon::Photos), "quick:view.photoGrid", viewing_photos) {
+        open_photos(app, ui);
     }
-    let edit_open = app.ui.view == ViewMode::Detail && app.ui.right == RightPanel::Edit && crate::docking::exposed(app, crate::docking::Panel::Tools);
-    if !edit_open
-        && Button::new("Edit").icon(Icon::Sliders).small().enabled(has_photo && !deleted).widget("quick:edit").show(ui).clicked()
+    if workspace_button(ui, Button::new("Edit").icon(Icon::Sliders).enabled(has_photo && !deleted), "quick:edit", editing)
+        && !editing
         && run(app, ui, "view.detail", Value::Null)
-        && (app.ui.right != RightPanel::Edit || !crate::docking::exposed(app, crate::docking::Panel::Tools))
+        && (app.ui.right != RightPanel::Edit || !docking::exposed(app, Panel::Tools))
     {
         run(app, ui, "panel.edit", Value::Null);
     }
+    if Button::new("Albums").icon(Icon::Album).widget("quick:albums").show(ui).clicked()
+        && open_photos(app, ui)
+        && run(app, ui, "ui.dock", json!({"operation": "open", "panel": "library"}))
+    {
+        app.ui.sidebar.reveal(SidebarSection::Albums);
+        super::left::focus_section(ui.ctx(), SidebarSection::Albums);
+    }
+    if app.session.source != LibrarySource::All
+        && Button::new("All Photos").icon(Icon::GridPhoto).widget("quick:allPhotos").show(ui).clicked()
+        && run(app, ui, "library.source", json!({"kind": "all"}))
+    {
+        open_photos(app, ui);
+    }
+
+    command(app, ui, Button::new("Import Photos…").icon(Icon::Plus), "file.addPhotos");
 
     let undo = !app.session.undo.is_empty();
     let redo = !app.session.redo.is_empty();
@@ -61,23 +78,41 @@ fn buttons(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let selecting = app.photo_selection_mode;
     let visible = !app.session.visible().is_empty();
     let select = if selecting { Button::new("Done").primary() } else { Button::new("Select Photos").icon(Icon::Check) };
-    if select.small().enabled(selecting || visible).widget("quick:selectPhotos").show(ui).clicked()
+    if select.enabled(selecting || visible).widget("quick:selectPhotos").show(ui).clicked()
         && (app.ui.keyword_painter.is_none() || run(app, ui, "tool.keywordPainter", Value::Null))
-        && (grid || run(app, ui, "view.photoGrid", Value::Null))
+        && (selecting || open_photos(app, ui))
     {
         app.photo_selection_mode = !selecting;
     }
     if app.photo_selection_mode {
         command(app, ui, Button::new("Select All").enabled(visible), "library.selectAll");
-        if Button::new("Deselect All").small().enabled(has_photo).widget("quick:clearSelection").show(ui).clicked() {
+        if Button::new("Deselect All").enabled(has_photo).widget("quick:clearSelection").show(ui).clicked() {
             run(app, ui, "library.select", json!({"ids": []}));
         }
     }
 
-    if Button::new("New Album…").icon(Icon::Album).small().enabled(!deleted).widget("quick:newAlbum").show(ui).clicked() {
+    if Button::new("New Album…").icon(Icon::Album).enabled(!deleted).widget("quick:newAlbum").show(ui).clicked() {
         run(app, ui, "dialog.newAlbum", json!({"openAfter": true}));
     }
     command(app, ui, Button::new("Export…").icon(Icon::Share).enabled(has_photo && !deleted && app.export.is_none()), "dialog.export");
+    if app.last_photo_export_report.is_some() {
+        command(app, ui, Button::new("Last Export Report…"), "dialog.exportReport");
+    }
+}
+
+fn workspace_button(ui: &mut egui::Ui, button: Button<'_>, id: &str, current: bool) -> bool {
+    let button = if current { button.icon(Icon::Check).primary() } else { button };
+    let response = button.widget(id).show(ui);
+    let state = if current { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False };
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_toggled(state));
+    response.clicked()
+}
+
+fn open_photos(app: &mut LightcraftApp, ui: &egui::Ui) -> bool {
+    (in_grid(app) || run(app, ui, "view.photoGrid", Value::Null))
+        && (app.ui.right != RightPanel::Edit
+            || !docking::exposed(app, Panel::Tools)
+            || run(app, ui, "ui.dock", json!({"operation": "close", "panel": "tools"})))
 }
 
 fn history(app: &mut LightcraftApp, ui: &mut egui::Ui, label: &str, action: &str, enabled: bool) {
@@ -91,7 +126,7 @@ fn history(app: &mut LightcraftApp, ui: &mut egui::Ui, label: &str, action: &str
 }
 
 fn command(app: &mut LightcraftApp, ui: &mut egui::Ui, button: Button<'_>, action: &str) {
-    if button.small().widget(format!("quick:{action}")).show(ui).clicked() {
+    if button.widget(format!("quick:{action}")).show(ui).clicked() {
         run(app, ui, action, Value::Null);
     }
 }
@@ -156,12 +191,75 @@ mod tests {
     }
 
     #[test]
+    fn quick_actions_return_to_photos_reveal_albums_and_find_all_photos() {
+        let mut h = demo(1200.0);
+        let id = h.app.session.visible()[0];
+        h.app.run("library.select", json!({"ids": [id.0]})).unwrap();
+        let made = h.app.run("album.create", json!({"name": "A trip", "addSelected": true})).unwrap();
+        let album = made["id"].as_u64().unwrap();
+        h.app.run("library.source", json!({"kind": "album", "id": album})).unwrap();
+        let source = h.app.session.source;
+        h.step();
+
+        click(&mut h, "quick:edit");
+        assert_eq!(h.app.ui.view, ViewMode::Detail);
+        assert_eq!(h.app.ui.right, RightPanel::Edit);
+        assert!(docking::exposed(&h.app, Panel::Tools));
+        click(&mut h, "quick:view.photoGrid");
+        assert!(in_grid(&h.app));
+        assert_eq!(h.app.session.source, source);
+        assert!(!docking::exposed(&h.app, Panel::Tools));
+
+        h.app.ui.sidebar.set_hidden(SidebarSection::Albums, true);
+        if h.app.ui.left_panel {
+            h.app.run("ui.dock", json!({"operation": "close", "panel": "library"})).unwrap();
+        }
+        h.step();
+        click(&mut h, "quick:albums");
+        assert!(docking::exposed(&h.app, Panel::Library));
+        assert!(h.app.ui.sidebar.shown().any(|s| s == SidebarSection::Albums));
+        assert!(h.app.widgets.iter().any(|(id, _)| id == &format!("source:album:{album}")));
+        let key = h.request("ui.key", json!({"key": "Enter"}), T);
+        assert_eq!(key["ok"], true, "{key}");
+        h.step();
+        assert!(h.app.ui.sidebar.is_collapsed(SidebarSection::Albums), "focus went to the Albums section");
+
+        click(&mut h, "quick:allPhotos");
+        assert_eq!(h.app.session.source, LibrarySource::All);
+        assert!(in_grid(&h.app));
+        assert!(h.app.session.visible().len() > 1);
+    }
+
+    #[test]
+    fn quick_actions_grid_offers_a_way_out_of_an_empty_search() {
+        let mut h = demo(900.0);
+        h.app.run("view.photoGrid", Value::Null).unwrap();
+        let photos = h.app.session.visible().len();
+        h.app.run("library.filter", json!({"text": "no-lightcraft-demo-photo-has-this-name"})).unwrap();
+        h.step();
+        assert!(h.app.session.visible().is_empty());
+
+        click(&mut h, "button:emptyClearFilters");
+        assert_eq!(h.app.session.visible().len(), photos);
+        assert!(h.app.ui.search.is_empty());
+    }
+
+    #[test]
     fn quick_actions_stay_within_the_window_and_above_the_canvas() {
         for width in [420.0, 800.0, 1440.0] {
             let mut h = demo(width);
             click(&mut h, "quick:selectPhotos");
             let canvas = h.app.canvas_rect.unwrap();
-            let wanted = ["quick:file.addPhotos", "quick:edit.undo", "quick:library.selectAll", "quick:newAlbum", "quick:dialog.export"];
+            let wanted = [
+                "quick:view.photoGrid",
+                "quick:edit",
+                "quick:albums",
+                "quick:file.addPhotos",
+                "quick:edit.undo",
+                "quick:library.selectAll",
+                "quick:newAlbum",
+                "quick:dialog.export",
+            ];
             let mut rects = Vec::new();
             for id in wanted {
                 let (_, r) = h.app.widgets.iter().find(|(widget, _)| widget == id).unwrap_or_else(|| panic!("missing {id} at {width}"));

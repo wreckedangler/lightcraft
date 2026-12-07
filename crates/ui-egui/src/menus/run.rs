@@ -1437,6 +1437,7 @@ fn ui_commands_9(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
 fn ui_commands_10(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Value) -> Option<Result<Value, String>> {
     let r: Result<Value, String> = match id {
         "dialog.export" => {
+            app.pending_picks.retain(|pending| pending.command != crate::dialogs::EXPORT_FOLDER_PICK);
             let prev = app.session.last_export.clone().unwrap_or_default();
             let u = |k: &str, d: u64| prev.get(k).and_then(Value::as_u64).unwrap_or(d);
             let dir = prev.get("dir").and_then(Value::as_str).map(str::to_string).unwrap_or_else(crate::control::default_export_dir);
@@ -1446,6 +1447,21 @@ fn ui_commands_10(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
             let full_size = opts.resize.is_none() && lightcraft_engine::export::ExportOptions::has_size_param(&prev);
             let resize = opts.resize.unwrap_or_default();
             app.ui.dialog = Some(Dialog::Export { opts, full_size, resize, preset_name: String::new(), limit_kb: u("limitKb", 0) as u32, dir });
+            Ok(Value::Null)
+        }
+        crate::dialogs::EXPORT_FOLDER_PICK => {
+            if let Some(path) = p.get("path").and_then(Value::as_str).filter(|path| !path.is_empty())
+                && let Some(Dialog::Export { opts, dir, .. }) = app.ui.dialog.as_mut()
+                && opts.destination_mode == lightcraft_engine::export::DestinationMode::SpecificFolder
+            {
+                *dir = path.to_string();
+            }
+            Ok(Value::Null)
+        }
+        "dialog.exportReport" => {
+            if app.ui.dialog.is_none() {
+                app.ui.dialog = app.last_photo_export_report.clone();
+            }
             Ok(Value::Null)
         }
         "merge.hdrLast" => crate::merge::start_last(app, "merge.hdr"),

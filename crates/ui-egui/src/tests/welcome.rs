@@ -13,7 +13,10 @@ const T: Duration = Duration::from_secs(20);
 /// The app with the tour open on `page` (the last page of [`crate::panels::dialogs::WELCOME_PAGES`]
 /// is `WELCOME_PAGES.len() - 1`).
 fn tour(page: usize) -> Headless {
-    let services = Services { png: None, ..Default::default() };
+    tour_with_services(page, Services::default())
+}
+
+fn tour_with_services(page: usize, services: Services) -> Headless {
     let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), services);
     app.ui.dialog = Some(Dialog::Welcome { page });
     let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
@@ -61,19 +64,43 @@ fn welcome_last_page_gets_started_closes() {
     assert!(h.app.ui.dialog.is_none(), "{:?}", h.app.ui.dialog);
 }
 
-/// The web build omits the tour page that names the desktop-only launch flow (`--control`,
-/// `lightcraft-cli mcp --connect`): a browser has no control port for an agent to attach to.
-/// The host is a compile-time fact (wasm32), so this harness — native, a desktop host — tests
-/// the pure decision ([`crate::dialogs::welcome_pages`]) for both answers.
 #[test]
-fn the_web_tour_omits_the_desktop_only_mcp_page() {
-    let all = crate::dialogs::WELCOME_PAGES.as_slice();
-    assert_eq!(crate::dialogs::welcome_pages(false), all, "the desktop shows every page");
-    let web = crate::dialogs::welcome_pages(true);
-    assert_eq!(web, &all[..all.len() - 1], "the web tour drops the last page");
-    // the dropped page is the desktop-only one: its opening names the launch flow
-    let (_, _, opening) = all.last().unwrap();
-    assert!(opening.contains("--control 7980") && opening.contains("lightcraft-cli"), "{opening}");
+fn welcome_import_opens_review_only_when_the_picker_returns_photos() {
+    use crate::pick::PickKind;
+
+    let folder = std::env::temp_dir().join(format!("lc-pick-welcome-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let photo = folder.join("first-photo.png");
+    let image = lightcraft_raster::Rgba8::from_fn(32, 24, |x, y| [(x * 3) as u8, (y * 3) as u8, 120, 255]);
+    let opts = lightcraft_engine::export::ExportOptions::from_json(&json!({"format": "png"}));
+    let bytes = lightcraft_engine::export::encode_image(&image, &opts).unwrap();
+    std::fs::write(&photo, bytes).unwrap();
+    let path = photo.to_string_lossy().to_string();
+
+    for choose in [false, true] {
+        let (answer, result) = std::sync::mpsc::channel();
+        let mut result = Some(result);
+        let picker = Box::new(move |request: crate::pick::PickRequest| {
+            assert_eq!(request.kind, PickKind::Files);
+            result.take().ok_or_else(|| "one photo picker expected".into())
+        });
+        let mut h = tour_with_services(0, Services { picker: Some(picker), ..Default::default() });
+        let count = h.app.session.catalog.photos().count();
+        click(&mut h, "button:welcomeImport");
+        assert_eq!(h.app.pending_picks.len(), 1, "the file chooser was opened");
+        assert!(h.app.ui.dialog.is_none(), "Welcome leaves room for the import review");
+
+        answer.send(if choose { vec![path.clone()] } else { Vec::new() }).unwrap();
+        assert!(h.step_until(T, |h| { h.app.pending_picks.is_empty() && (!choose || matches!(&h.app.ui.dialog, Some(Dialog::Import { .. }))) }));
+        if choose {
+            assert!(matches!(&h.app.ui.dialog, Some(Dialog::Import { opts }) if opts.sources == [path.clone()]));
+        } else {
+            assert!(h.app.ui.dialog.is_none() && h.app.scan.is_none(), "Cancel returns to the library");
+        }
+        assert_eq!(h.app.session.catalog.photos().count(), count, "nothing is added until import is confirmed");
+    }
+    let _ = std::fs::remove_file(photo);
+    let _ = std::fs::remove_dir(folder);
 }
 
 /// The first frame decides the launch dialog, but records nothing until the dialog is presented:
@@ -251,13 +278,13 @@ fn the_tour_opens_once_the_library_window_is_dismissed() {
     assert_eq!(held.ui.seen_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
 }
 
-/// The browser build's File menu disables Print (`menus::ui_enabled` turns `dialog.print` off on
-/// wasm), so the Share page's opening line names Export alone instead of a menu item the host
-/// greys out. The desktop keeps both menu paths and the live Print binding.
 #[test]
-fn the_web_tour_names_export_alone_not_the_desktop_print_menu() {
-    use crate::panels::dialogs::welcome_opening;
-    assert_eq!(welcome_opening(4, "File › Export… · File › Print…", Some("Ctrl+P"), true), "File › Export…");
-    assert_eq!(welcome_opening(4, "File › Export… · File › Print…", Some("Ctrl+P"), false), "File › Export… · File › Print… (Ctrl+P).");
-    assert_eq!(welcome_opening(4, "File › Export… · File › Print…", None, false), "File › Export… · File › Print…");
+fn the_welcome_export_step_points_to_the_actual_destination_for_each_host() {
+    use crate::panels::dialogs::{WELCOME_PAGES, welcome_page};
+    let last = WELCOME_PAGES.len() - 1;
+    let (native_title, native_action, native_hint) = welcome_page(last, false);
+    let (web_title, web_action, web_hint) = welcome_page(last, true);
+    assert_eq!(native_title, web_title);
+    assert!(native_action.contains("folder") && native_hint.is_some_and(|line| line.contains("number of saved files")));
+    assert!(web_action.contains("downloads") && web_hint.is_none());
 }
