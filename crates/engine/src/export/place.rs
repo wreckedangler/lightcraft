@@ -61,6 +61,11 @@ pub(super) struct Placer<'a> {
 }
 
 fn join_path(a: &str, b: &str) -> String {
+    // Canonical paths on Windows are verbatim. They require backslash separators, including
+    // in a sanitized export subfolder that normally uses forward slashes.
+    if cfg!(windows) && a.starts_with(r"\\?\") {
+        return Path::new(a).join(b.replace('/', "\\")).to_string_lossy().into_owned();
+    }
     if a.is_empty() { b.to_string() } else { format!("{}/{b}", a.trim_end_matches('/')) }
 }
 

@@ -164,11 +164,19 @@ impl Server {
             "initialize" => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION);
                 let version = if SUPPORTED_VERSIONS.contains(&asked) { asked } else { PROTOCOL_VERSION };
+                let (capabilities, instructions) = if self.backend.shooting_only() {
+                    (json!({"tools": {"listChanged": false}}), crate::shooting::INSTRUCTIONS.into())
+                } else {
+                    (
+                        json!({"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}}),
+                        format!("{INSTRUCTIONS} Backend: {}.", self.backend.describe()),
+                    )
+                };
                 Ok(json!({
                     "protocolVersion": version,
-                    "capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}},
+                    "capabilities": capabilities,
                     "serverInfo": {"name": "lightcraft", "title": "LightCraft", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": format!("{INSTRUCTIONS} Backend: {}.", self.backend.describe()),
+                    "instructions": instructions,
                 }))
             }
             "ping" => Ok(json!({})),
@@ -183,7 +191,8 @@ impl Server {
                 check_args(name, &args).map_err(|e| (INVALID_PARAMS, e))?;
                 let long = matches!(name, "export" | "cmd_app_export")
                     || (name == "command_run" && args["id"] == "app.export")
-                    || (name == "run_command" && args["command"] == "app.export");
+                    || (name == "run_command" && args["command"] == "app.export")
+                    || (self.backend.shooting_only() && matches!(name, "shoot_assess" | "shoot_develop" | "shoot_export"));
                 let hook = if long && !self.backend.has_ui() { self.progress_hook() } else { None };
                 let result = self.guarded(|b| {
                     b.set_progress(hook);
@@ -196,6 +205,7 @@ impl Server {
                 };
                 Ok(result.to_value())
             }
+            "resources/list" if self.backend.shooting_only() => Ok(json!({"resources": []})),
             "resources/list" => Ok(json!({"resources": [
                 resource(DOCUMENT_URI, "document", "Library document", "Library state and counts (same as doc_inspect)"),
                 resource(COMMANDS_URI, "commands", "Command catalog", "Every command (same as command_list)"),
@@ -208,6 +218,9 @@ impl Server {
             "resources/templates/list" => Ok(json!({"resourceTemplates": []})),
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).ok_or((INVALID_PARAMS, "missing `uri`".to_string()))?;
+                if self.backend.shooting_only() {
+                    return Err((RESOURCE_NOT_FOUND, format!("resource not found: {uri}")));
+                }
                 let cmd = match uri {
                     DOCUMENT_URI | COMMANDS_URI => "",
                     LIBRARY_URI => "library.state",

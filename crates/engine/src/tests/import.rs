@@ -96,6 +96,41 @@ fn recursive_discovery_includes_sony_sr2_and_srf_case_insensitively() {
     std::fs::remove_dir_all(src).unwrap();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scoped_import_checks_media_folders_and_sidecars() {
+    let root = temp_dir("scoped-file-reads");
+    let input = root.join("input");
+    let allowed = input.join("allowed.png");
+    let blocked_sidecar = input.join("blocked.png");
+    let outside = root.join("outside.png");
+    write_png(&allowed, 1);
+    write_png(&blocked_sidecar, 2);
+    write_png(&outside, 3);
+    let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="5"/></rdf:RDF></x:xmpmeta>"#;
+    for photo in [&allowed, &blocked_sidecar] {
+        std::fs::write(photo.with_extension("xmp"), xmp).unwrap();
+    }
+
+    let allowed_root = input.canonicalize().unwrap();
+    let mut session = Session::new().with_scoped_file_reads(move |path| {
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        if !path.starts_with(&allowed_root) || path.ends_with("blocked.xmp") {
+            return Err("file denied by test scope".into());
+        }
+        Ok(path)
+    });
+    let result = session.execute("library.import", &json!({"paths": [&allowed, &blocked_sidecar, &outside, &input]})).unwrap();
+    assert_eq!(ids(&result, "imported"), 2, "{result}");
+    assert_eq!(result["failed"].as_array().unwrap().len(), 2, "{result}");
+    assert_eq!(result["sidecars"], 1, "{result}");
+    let ratings: std::collections::BTreeMap<_, _> = session.catalog.photos().map(|p| (p.file_name.as_str(), p.rating)).collect();
+    assert_eq!(ratings, [("allowed.png", 5), ("blocked.png", 0)].into());
+    assert!(session.media.file_bytes.as_ref().unwrap()(outside.to_str().unwrap()).is_err());
+    assert!(session.execute("library.import", &json!({"paths": [&outside], "mode":"copy", "destination":&input})).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A file that was only browsed (Local) is not "already in the library": the scan offers it, and
 /// importing it brings the browsed record (with its edits) into the library.
 #[test]

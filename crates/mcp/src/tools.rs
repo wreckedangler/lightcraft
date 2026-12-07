@@ -62,7 +62,7 @@ impl ToolResult {
     }
 }
 
-fn tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+pub(crate) fn tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
         "name": name,
         "title": title,
@@ -415,6 +415,9 @@ pub(crate) fn check_args(name: &str, args: &Value) -> Result<(), String> {
 
 /// All tools: helpers, plus the generated command tools when `with_commands`.
 pub fn tool_definitions(backend: &mut dyn Backend, with_commands: bool) -> Vec<Value> {
+    if backend.shooting_only() {
+        return crate::shooting::definitions();
+    }
     let mut v = helper_tools(backend.has_ui());
     if with_commands {
         v.extend(command_tools(backend));
@@ -600,6 +603,9 @@ fn obj(args: &Value, keys: &[&str]) -> Value {
 
 /// Run one tool.
 pub fn call_tool(b: &mut dyn Backend, name: &str, args: &Value) -> ToolResult {
+    if b.shooting_only() {
+        return b.shoot(name, args);
+    }
     let args = if args.is_null() { &json!({}) } else { args };
     if !args.is_object() {
         return ToolResult::error("tool arguments must be an object");

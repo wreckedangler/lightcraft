@@ -1,8 +1,13 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
+
 use super::load::{load_vec, load_vec_pair, load_vec_reduced};
 use super::preview::{fit_box, fs_preview_loader, preview_orientation};
 use super::probe::probe_bytes;
 use super::{Arc, DenoiseSpec, FileLoader, FileProbe, Filter, PairLoader, ReducedLoader, fit};
 use crate::media::RawDecode;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::media::ScopedFileRead;
 
 /// The file's first [`lightcraft_raw::PREVIEW_PREFIX`] bytes (or the whole file when it is shorter),
 /// which is what every format [`lightcraft_raw::bounded_preview`] covers keeps its pointer in.
@@ -125,6 +130,11 @@ fn modified_iso(meta: &std::fs::Metadata) -> Option<String> {
     Some(crate::import::local_civil(secs))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn scoped_path(check: &ScopedFileRead, path: &str) -> Result<String, String> {
+    check(Path::new(path))?.into_os_string().into_string().map_err(|_| format!("{path}: media paths must be valid UTF-8"))
+}
+
 impl crate::Session {
     /// Install the filesystem file hooks (desktop, CLI, MCP headless), and on macOS the Apple Photos
     /// runner ([`crate::apple_photos::osascript`]; installed, not run).
@@ -139,6 +149,37 @@ impl crate::Session {
         {
             self.apple_photos = Some(crate::apple_photos::osascript());
         }
+        self
+    }
+
+    /// Install native media file readers for a session with caller-supplied read boundaries.
+    /// The check returns the resolved path to use. Scoped imports take individual files only;
+    /// the caller can enumerate its permitted folders before giving the files to the session.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_scoped_file_reads(mut self, check: impl Fn(&Path) -> Result<PathBuf, String> + Send + Sync + 'static) -> Self {
+        let check: ScopedFileRead = Arc::new(check);
+        let (load, probe) = fs_hooks();
+        let reduced = fs_reduced_loader();
+        let preview = fs_preview_loader();
+        let pair = fs_pair_loader();
+
+        let scope = check.clone();
+        self.media.file_loader = Some(Arc::new(move |path: &str, edge, with: RawDecode<'_>| load(&scoped_path(&scope, path)?, edge, with)));
+        let scope = check.clone();
+        self.media.reduced_loader = Some(Arc::new(move |path: &str, edge, with: RawDecode<'_>| reduced(&scoped_path(&scope, path)?, edge, with)));
+        let scope = check.clone();
+        self.media.file_probe = Some(Arc::new(move |path: &str| probe(&scoped_path(&scope, path)?)));
+        let scope = check.clone();
+        self.media.preview_loader = Some(Arc::new(move |path: &str, edge| preview(&scoped_path(&scope, path).ok()?, edge)));
+        let scope = check.clone();
+        self.media.denoise.loader =
+            Some(Arc::new(move |path: &str, edge, spec: &DenoiseSpec, with: RawDecode<'_>| pair(&scoped_path(&scope, path)?, edge, spec, with)));
+        let scope = check.clone();
+        self.media.file_bytes = Some(Arc::new(move |path: &str| {
+            let resolved = scoped_path(&scope, path)?;
+            crate::read_file::read_regular(&resolved, crate::read_file::MAX_MEDIA_BYTES).map_err(|e| format!("{path}: {e}"))
+        }));
+        self.media.file_read_scope = Some(check);
         self
     }
 }

@@ -939,7 +939,7 @@ pub fn read_packet(original: &str, kind: MediaKind, lookup: SidecarLookup) -> Op
 }
 
 /// Most bytes of a sidecar read whole (the opened file must be a regular file).
-const SIDECAR_READ_MAX: u64 = 256 << 20;
+pub(crate) const SIDECAR_READ_MAX: u64 = 256 << 20;
 
 const JPEG_XMP_HEADER_SPAN: u64 = 16 * 1024 * 1024;
 const JPEG_XMP_HEADER_STEPS: usize = 4096;

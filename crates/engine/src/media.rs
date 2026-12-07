@@ -48,6 +48,8 @@ pub use source::{
     face_edge, thumb_bucket,
 };
 
+pub(crate) type ScopedFileRead = Arc<dyn Fn(&std::path::Path) -> Result<std::path::PathBuf, String> + Send + Sync>;
+
 pub struct MediaCache {
     settings_hashes: SettingsHashes,
     /// Decoded thumbnail-level sources (LRU by bytes).
@@ -71,6 +73,8 @@ pub struct MediaCache {
     pub reduced_loader: Option<ReducedLoader>,
     pub file_probe: Option<FileProbe>,
     pub preview_loader: Option<PreviewLoader>,
+    /// Recheck paths at file reads that do not go through the media decode hooks (e.g. sidecars).
+    pub(crate) file_read_scope: Option<ScopedFileRead>,
     /// Reads a photo file's bytes (Photo Merge); `None` = the local file system.
     pub file_bytes: Option<crate::merge::ByteReader>,
     /// The library's smart previews folder (originals offline: render from the proxy).

@@ -46,6 +46,7 @@ pub struct ImportJob {
     pub(super) by_hash: HashMap<String, Option<PhotoId>>,
     pub(super) probe: Option<crate::media::FileProbe>,
     file_bytes: Option<crate::merge::ByteReader>,
+    file_read_scope: Option<crate::media::ScopedFileRead>,
     /// Probes from a preceding scan (not read again).
     pub(super) cache: HashMap<String, ProbeInfo>,
     pub(super) naming: crate::sidecar::SidecarNaming,
@@ -174,6 +175,9 @@ impl ImportJob {
         // a recipe is checked before any file is read or placed, not when the photos are committed
         crate::cmd::check_recipe(&opts.recipe).map_err(|e| crate::cmd::bad("library.import", e))?;
         let mode = opts.mode;
+        if s.media.file_read_scope.is_some() && (mode != ImportMode::Add || opts.local) {
+            return Err(crate::EngineError::Other("a scoped import adds files in place".into()));
+        }
         // Only a library on disk has an `Originals/` folder. The browser build keeps the bytes of
         // every added file in its own storage already, so "copy" there means "add".
         let transfer = matches!(mode, ImportMode::Copy | ImportMode::Move);
@@ -205,6 +209,7 @@ impl ImportJob {
             by_hash: HashMap::new(),
             probe: s.media.file_probe.clone(),
             file_bytes: s.media.file_bytes.clone(),
+            file_read_scope: s.media.file_read_scope.clone(),
             cache: std::mem::take(&mut s.import_probes),
             naming: s.xmp.naming,
             listed: ListedFolders::default(),
@@ -242,6 +247,12 @@ impl ImportJob {
 
     /// [`ImportJob::expand`], with what the folder walk left out.
     fn expand_report(&mut self, paths: &[String]) -> super::Expansion {
+        if self.file_read_scope.is_some() {
+            // The caller already enumerated permitted files. The general desktop walk follows
+            // directory links, so scoped imports pass these paths directly to the checked probe.
+            self.total.fetch_add(paths.len(), std::sync::atomic::Ordering::Relaxed);
+            return super::Expansion { files: paths.to_vec(), ..Default::default() };
+        }
         // (a file the review listed is a file: no round trip to a share to ask)
         let mut listed = std::mem::take(&mut self.listed);
         let mut walked = ListedFolders::default();
@@ -348,6 +359,15 @@ impl ImportJob {
         PreparedItem::Promote(id, None)
     }
 
+    fn read_sidecar(&self, path: &Path) -> Option<String> {
+        let Some(check) = &self.file_read_scope else {
+            return std::fs::read_to_string(path).ok();
+        };
+        let path = check(path).ok()?;
+        let bytes = crate::read_file::read_regular(path, crate::sidecar::SIDECAR_READ_MAX).ok()?;
+        String::from_utf8(bytes).ok()
+    }
+
     /// [`ImportJob::prepare`] for files [`ImportJob::expand`] returned.
     pub fn prepare_files(&mut self, files: Vec<String>, cancel: &std::sync::atomic::AtomicBool) -> Prepared {
         use std::sync::atomic::Ordering::Relaxed;
@@ -357,6 +377,30 @@ impl ImportJob {
         let opts = self.opts.clone();
         let mode = self.mode;
         let mut out = Prepared { scanned: files.len(), ..Default::default() };
+        let files = if let Some(check) = &self.file_read_scope {
+            files
+                .into_iter()
+                .take_while(|_| !cancel.load(Relaxed))
+                .filter_map(|path| {
+                    let checked = check(Path::new(&path)).and_then(|p| {
+                        if !p.is_file() {
+                            return Err("a scoped import requires individual regular files".into());
+                        }
+                        p.into_os_string().into_string().map_err(|_| "media paths must be valid UTF-8".into())
+                    });
+                    match checked {
+                        Ok(path) => Some(path),
+                        Err(e) => {
+                            self.done.fetch_add(1, Relaxed);
+                            out.items.push(PreparedItem::Failed(path, e));
+                            None
+                        }
+                    }
+                })
+                .collect()
+        } else {
+            files
+        };
         let mut todo = Vec::new();
         // browsed files replaced since: probed again with `todo`, their records brought up to date as they join the library
         let mut changed: HashMap<String, PhotoId> = HashMap::new();
@@ -403,8 +447,17 @@ impl ImportJob {
             .filter(|(_, p)| skipped && p.as_ref().is_ok_and(|i| i.content_hash.as_ref().is_some_and(|h| self.by_hash.contains_key(h))))
             .map(|(f, _)| f.as_str())
             .collect();
-        let mut found =
-            sidecars_of(&asked, cancel, |f| if known.contains(f) { None } else { self.listed.find_for_import(&stems, self.naming, f) }).into_iter();
+        let mut found = sidecars_of(&asked, cancel, |f| {
+            if known.contains(f) {
+                return None;
+            }
+            if let Some(check) = &self.file_read_scope {
+                let lookup = crate::sidecar::SidecarLookup { naming: self.naming, owns_stem: stems.owns(f) };
+                return lookup.candidates(f).find_map(|candidate| check(&candidate).ok().filter(|p| p.is_file()));
+            }
+            self.listed.find_for_import(&stems, self.naming, f)
+        })
+        .into_iter();
         // Files are planned one by one, in order (duplicates, sidecars, names, folders); their
         // copies or moves — the slow part, reading and writing every byte and verifying it — are
         // collected and run on several threads (issue #367), then their outcomes take their places.
@@ -477,7 +530,7 @@ impl ImportJob {
             let external_sidecar = if skip_sidecar {
                 None
             } else {
-                found_sidecar.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|x| match crate::sidecar::parse_sidecar(&x, target) {
+                found_sidecar.and_then(|f| self.read_sidecar(&f)).and_then(|x| match crate::sidecar::parse_sidecar(&x, target) {
                     Ok(sc) => Some(sc),
                     Err(e) => {
                         log::warn!("import {path}: XMP: {e}");

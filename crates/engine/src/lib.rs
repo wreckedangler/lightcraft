@@ -79,6 +79,8 @@ pub mod relocate;
 pub mod rename;
 pub mod segment;
 pub mod sidecar;
+pub mod shooting;
+pub mod shooting_develop;
 pub mod slide;
 pub mod slide_overlay;
 pub mod slide_template;

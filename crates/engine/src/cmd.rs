@@ -149,6 +149,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(edit::specs());
         v.extend(library::specs());
         v.extend(develop::specs());
+        v.extend(crate::shooting_develop::specs());
         v.extend(color::specs());
         v.extend(curves::specs());
         v.extend(masks::specs());
@@ -160,6 +161,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(dcp_profiles::specs());
         v.extend(mask_effects::specs());
         v.extend(cull::specs());
+        v.push(crate::shooting::spec());
         v.extend(convert::specs());
         v.extend(convert::edit_specs());
         v.extend(merge::specs());

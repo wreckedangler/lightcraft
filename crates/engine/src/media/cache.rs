@@ -65,6 +65,7 @@ impl Default for MediaCache {
             reduced_loader: None,
             file_probe: None,
             preview_loader: None,
+            file_read_scope: None,
             file_bytes: None,
             smart_dir: None,
             availability: Default::default(),

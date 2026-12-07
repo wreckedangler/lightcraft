@@ -20,12 +20,15 @@ mod backend;
 mod base64;
 mod headless;
 mod server;
+mod shooting;
+mod shooting_scope;
 mod tools;
 
 pub use backend::{Backend, ProgressHook, Remote};
 pub use base64::{base64_decode, base64_encode};
 pub use headless::{Headless, encode_image, expand_paths, write_image};
 pub use server::{PROTOCOL_VERSION, Server};
+pub use shooting::Shooting;
 pub use tools::{COMMAND_TOOL_PREFIX, ToolResult, call_tool, command_tool_name, helper_tools, tool_definitions};
 
 /// Default control-channel address of the desktop app (`lightcraft --control 7980`).

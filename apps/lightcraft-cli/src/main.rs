@@ -3,6 +3,7 @@
 //! ```text
 //! lightcraft-cli run [--demo | --library DIR | --connect [ADDR]] [--import PATH]… CMD [key=value…]…
 //! lightcraft-cli mcp [--connect [ADDR]] [--demo] [--compact] [FILES/FOLDERS…]
+//! lightcraft-cli mcp --shooting --automation-read-root DIR --automation-write-root DIR
 //! lightcraft-cli render <in> -o <out> [--set control=value]… [--settings FILE.json|FILE.lcpreset] [--preset ID] [--size N] [--quality Q]
 //! lightcraft-cli snapshot [--library DIR | --demo] [--script FILE.jsonl] [-o OUT.png] [--size WxH] [--scale S] [FILES…]
 //! lightcraft-cli merge hdr|panorama|hdr-panorama|hdr-batch [OPTIONS] FILES…
@@ -24,7 +25,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use lightcraft_engine::Session;
-use lightcraft_mcp::{Backend, DEFAULT_ADDR, Headless, Remote, Server, expand_paths};
+use lightcraft_mcp::{Backend, DEFAULT_ADDR, Headless, Remote, Server, Shooting, expand_paths};
 use serde_json::{Value, json};
 
 const USAGE: &str = "\
@@ -53,6 +54,9 @@ USAGE:
         --demo            headless: start with the procedurally generated demo library
         --library DIR     headless: open (or create) a persistent LightCraft library; edits are saved
         --compact         list only the helper tools (every command stays reachable via run_command)
+  lightcraft-cli mcp --shooting --automation-read-root DIR --automation-write-root DIR
+      Scoped shooting server. Both directories must already exist. Use --library SUBDIR to
+      give the shooting catalog a different directory inside the output root.
   lightcraft-cli render <IN> -o <OUT> [OPTIONS]
       Develop one file and export it (.jpg, .png, .tif, .webp, .avif, .jxl, .psd or .dng by extension) with the
       same encoder as the app's Export dialog. Options:
@@ -347,6 +351,9 @@ fn calibrate(args: &[String]) -> Result<(), String> {
 }
 
 fn mcp(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--shooting") {
+        return mcp_shooting(args);
+    }
     let mut connect: Option<String> = None;
     let mut demo = false;
     let mut library: Option<String> = None;
@@ -418,6 +425,34 @@ fn mcp(args: &[String]) -> Result<(), String> {
     eprintln!("lightcraft-cli mcp: serving MCP on stdio ({})", backend.describe());
     let mut server = Server::new(backend).with_command_tools(!compact);
     server.serve_stdio(std::io::stdout()).map_err(|e| e.to_string())
+}
+
+fn mcp_shooting(args: &[String]) -> Result<(), String> {
+    let (mut read, mut write, mut library) = (None, None, None);
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let slot = match flag {
+            "--shooting" => {
+                i += 1;
+                continue;
+            }
+            "--automation-read-root" => &mut read,
+            "--automation-write-root" => &mut write,
+            "--library" => &mut library,
+            _ => return Err(format!("unsupported shooting option `{flag}`")),
+        };
+        let path = take_value(args, &mut i, flag)?;
+        if slot.replace(Path::new(path)).is_some() {
+            return Err(format!("repeated option `{flag}`"));
+        }
+        i += 1;
+    }
+    let read = read.ok_or("--automation-read-root is required for shooting mode")?;
+    let write = write.ok_or("--automation-write-root is required for shooting mode")?;
+    let backend = Shooting::open(read, write, library.unwrap_or_else(|| Path::new(".lightcraft-shooting")))?;
+    eprintln!("lightcraft-cli mcp: serving the scoped shooting tools on stdio");
+    Server::new(Box::new(backend)).serve_stdio(std::io::stdout()).map_err(|e| e.to_string())
 }
 
 fn merge(args: &[String]) -> Result<(), String> {

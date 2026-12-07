@@ -18,7 +18,14 @@ pub trait Backend {
     fn has_ui(&self) -> bool;
     /// Short human description ("headless", "remote 127.0.0.1:7980").
     fn describe(&self) -> String;
-    /// Progress/cancellation for the next headless batch export. Other backends ignore it.
+    /// The restricted shooting server supplies its own tools and no generic control channel.
+    fn shooting_only(&self) -> bool {
+        false
+    }
+    fn shoot(&mut self, _name: &str, _args: &Value) -> crate::ToolResult {
+        crate::ToolResult::error("shooting tools are unavailable in this mode")
+    }
+    /// Progress/cancellation for the current batch. Other backends ignore it.
     fn set_progress(&mut self, _hook: Option<ProgressHook>) {}
 }
 

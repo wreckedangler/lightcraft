@@ -27,6 +27,20 @@ pub fn run_batch(
     run_batch_with(items, &mut Placer::new(o, to, write, exists, stop_on_error), progress, lanes)
 }
 
+/// Render one photo at a time for workflows where predictable peak memory takes priority.
+/// Rendering the pixels within each photo can still use multiple cores.
+pub fn run_batch_serial(
+    items: Vec<PreparedExport>,
+    o: &ExportOptions,
+    to: &Destination,
+    write: &mut dyn FnMut(&str, &[u8]) -> Result<(), String>,
+    exists: &dyn Fn(&str) -> bool,
+    stop_on_error: bool,
+    progress: &mut dyn FnMut(usize, &str) -> bool,
+) -> Result<Vec<serde_json::Value>, String> {
+    run_batch_with(items, &mut Placer::new(o, to, write, exists, stop_on_error), progress, 1)
+}
+
 /// How many photos of a batch of `n` render side by side. Each render already spreads its rows
 /// over every core; the others fill the cores while it decodes, encodes or waits for the GPU.
 /// One on wasm32 (no threads).

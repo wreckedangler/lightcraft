@@ -6,12 +6,13 @@ stdio (protocol revision `2025-06-18`; `2025-03-26` and `2024-11-05` clients are
 server lives in `crates/mcp` (`lightcraft-mcp`, layer L5) and is hand-written: no async runtime,
 no C dependencies.
 
-It runs in one of two modes:
+Choose a mode for the job.
 
 | Mode | Command | What it drives |
 |---|---|---|
 | **Headless** (default) | `lightcraft-cli mcp [--demo] [FILES/FOLDERS…]` | An in-process engine `Session`. Develop, render and export without a window. |
 | **Connect** | `lightcraft-cli mcp --connect [127.0.0.1:7980]` | A running desktop app started with `lightcraft --control 7980`, through its loopback JSON-lines control channel ([control-protocol.md](control-protocol.md)). Adds the UI tools (screenshot, clicks, keys, pointer gestures). |
+| **Shooting** | `lightcraft-cli mcp --shooting --automation-read-root DIR --automation-write-root DIR` | A dedicated headless catalog with scoped tools for [selecting, editing and delivering a shoot](#scoped-photo-shoot-workflow). |
 
 Options: `--library DIR` opens (or creates) a persistent LightCraft library — the same crash-safe
 format the desktop app uses (`~/Pictures/LightCraft Library` by default there) — so ratings, edits and albums
@@ -128,9 +129,91 @@ Every stdio MCP client takes the same shape: a `command` plus `args`. For exampl
 During development you can also point the client at `cargo run --release -p lightcraft-cli -- mcp`
 (with `"cwd"` set to the repository), at the cost of a slower start.
 
+## Scoped photo-shoot workflow
+
+Choose two existing folders, for example `/photos/session-input` for originals and presets and
+`/photos/session-delivery` for the catalog and exports. The input folder must be outside the output
+folder. Use the CLI from a build with shooting support and give your MCP client its absolute path.
+To build the CLI from this checkout, run `cargo build --release --locked -p lightcraft-cli --features heif`.
+The binary is under `target/release`.
+
+```sh
+# Codex CLI
+codex mcp add lightcraft-shoot -- \
+  "/absolute/path/lightcraft-cli" mcp --shooting \
+  --automation-read-root "/photos/session-input" --automation-write-root "/photos/session-delivery"
+
+# Claude Code
+claude mcp add --transport stdio lightcraft-shoot -- \
+  "/absolute/path/lightcraft-cli" mcp --shooting \
+  --automation-read-root "/photos/session-input" --automation-write-root "/photos/session-delivery"
+```
+
+In Claude Desktop, open **Settings → Developer → Edit Config**. Add the server to
+`claude_desktop_config.json` and restart the client. [Claude Desktop setup guide](https://modelcontextprotocol.io/docs/develop/connect-local-servers)
+
+```json
+{
+  "mcpServers": {
+    "lightcraft-shoot": {
+      "command": "/absolute/path/lightcraft-cli",
+      "args": ["mcp", "--shooting", "--automation-read-root", "/photos/session-input", "--automation-write-root", "/photos/session-delivery"]
+    }
+  }
+}
+```
+
+On Windows, use the absolute path to `lightcraft-cli.exe` and escape backslashes in JSON. Both
+root flags are required. The persistent catalog defaults to `.lightcraft-shooting` inside the
+output folder. Use `--library SUBDIR` to give each shoot its own catalog. In tool arguments,
+use paths relative to the appropriate root, such as `Day 1` for import and `Client selects` for export.
+The server checks paths against the configured roots and reads originals in place. Previews are
+sent as images to the configured MCP client and can be seen by the model that client uses.
+
+For large RAW batches in Codex, add `tool_timeout_sec = 7200` to the existing
+`[mcp_servers.lightcraft-shoot]` section in `config.toml` so a single batch call can run for up
+to two hours. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#other-configuration-options)
+
+1. **Import.** `shoot_import` scans the input folder recursively, or takes `paths` for specific
+   files or folders. The import references originals and reports imported, existing, duplicate
+   and failed items, including warnings when available.
+2. **Assess and review.** `shoot_assess` takes explicit `ids` or uses the last import. It estimates
+   focus and clipping and compares nearby similar photos, with `keep`, `compare`, `review` and
+   `unavailable` outcomes. Review the suggestions for expression, gesture and coverage with
+   `shoot_preview`, which returns a contact sheet for up to 12 IDs or a larger single-photo preview.
+   Use `uncropped: true` for the full frame when deciding crop coordinates.
+3. **Develop.** Use `shoot_presets` to find a preset by name or ID. `shoot_import_preset` accepts a
+   `.lcpreset`, `.xmp` or `.lrtemplate` develop preset from the input folder and reports unmapped
+   settings. Pass explicit `ids` or `selection: "suggested"` with optional `includeIds` and
+   `excludeIds` to `shoot_develop`. It can apply a preset, adjust tone and white balance, correct
+   lenses and straighten. Use `autoCrop: false` to disable automatic straightening. Use
+   `crops: [{id, rect: [left, top, right, bottom]}]` for explicit crops in the oriented,
+   straightened full-photo frame, with coordinates from 0 to 1. Existing edits are kept by default,
+   with an explicit crop able to change that photo's crop. Check the developed previews and the
+   changed, unchanged, skipped, failed and cancelled outcomes. `shoot_undo_develop` can undo the
+   last develop batch in the same session when it is still the latest catalog change.
+4. **Deliver.** `shoot_export` takes explicit `ids` or `selection: "developed"` for the changed and
+   unchanged photos from the last develop batch. Full-resolution JPEG is the default. TIFF and PNG
+   are also available. Photos render one at a time to limit peak memory. Output goes to `Export` or
+   the `dir` you choose inside the output root.
+   Name collisions get a new filename. Check `selected`, `written`, `missing` and `reportError`.
+   The JSON file at `reportPath` records written paths, failures and unattempted photos, including
+   interrupted work as of the last saved checkpoint.
+
+`shoot_report` pages through the latest `import`, `assess`, `develop` or `export` stage in this
+session. Use `status` to filter outcomes and `group` to inspect a burst from the assessment. The
+catalog and export reports remain on disk when the client restarts.
+
+You can give your MCP client a brief like this.
+
+> Review this portrait shoot and keep a varied set with good expressions. Compare burst alternatives
+> in previews before choosing. Apply my Portrait Natural preset and keep crops conservative.
+> Verify the developed previews, export full-resolution JPEGs to Client selects, and tell me which
+> photos were written and why any were missing.
+
 ## Shared core tools
 
-These follow the same conventions as [filmcraft #28](https://github.com/storytold/filmcraft/pull/28).
+The headless and connect modes follow the same conventions as [filmcraft #28](https://github.com/storytold/filmcraft/pull/28).
 They are listed in both full and compact mode; existing documented helpers remain listed too.
 There are no hidden compatibility aliases.
 
